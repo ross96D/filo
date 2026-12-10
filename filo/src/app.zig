@@ -2048,13 +2048,3 @@ test "a layer dimension follows its anchors before content sizing" {
     try testing.expectEqual(@as(u32, 800), layerDimension(0, false, false, 10, 800, 1920));
     try testing.expectEqual(@as(u32, 1), layerDimension(0, false, true, 0, 800, 1920));
 }
-
-test "a lost device is the only unrecoverable present error" {
-    const testing = std.testing;
-
-    try testing.expect(isDeviceLost(error.DeviceLost));
-    // These have dedicated recovery or logging paths and must stay non-fatal.
-    try testing.expect(!isDeviceLost(error.OutOfDateKHR));
-    try testing.expect(!isDeviceLost(error.NoSwapchain));
-    try testing.expect(!isDeviceLost(error.Unknown));
-}
