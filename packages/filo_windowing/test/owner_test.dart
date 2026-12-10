@@ -310,6 +310,18 @@ void main() {
     expect(controller.isBackgroundEffectAvailable, isFalse);
   });
 
+  test('outputs are exposed and can be found by id', () {
+    backend.outputs = const <FiloOutput>[
+      FiloOutput(id: 'DP-1', description: 'External display'),
+      FiloOutput(id: 'eDP-1'),
+    ];
+
+    expect(owner.outputs, hasLength(2));
+    expect(owner.outputs.first.name, 'DP-1');
+    expect(owner.outputById('DP-1')?.description, 'External display');
+    expect(owner.outputById('HDMI-A-1'), isNull);
+  });
+
   test(
     'a layer window adopts the implicit view and carries its layer surface',
     () {
@@ -325,7 +337,7 @@ void main() {
           exclusiveZone: 32,
           keyboardInteractivity: FiloLayerKeyboardInteractivity.onDemand,
           margin: FiloInsets(top: 4, left: 8, right: 8),
-          output: 0,
+          output: 'DP-1',
           namespace: 'filo-test',
           acceptsInput: false,
         ),
@@ -353,7 +365,7 @@ void main() {
       );
       expect(layer.margin.top, 4);
       expect(layer.margin.left, 8);
-      expect(layer.output, 0);
+      expect(layer.output, 'DP-1');
       expect(layer.namespace, 'filo-test');
       expect(layer.acceptsInput, isFalse);
     },

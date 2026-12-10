@@ -222,14 +222,14 @@ pub const App = struct {
     pub fn adoptView(self: *App, id: engine.ViewId, win: *window.Window) !*View {
         // The output mode may only have arrived while `waitReady` was
         // round-tripping, so refresh the ceiling before the view is added.
-        win.setMaxSize(self.ctx.conn.maxContentSize());
+        win.setMaxSize(self.ctx.globals.maxContentSize());
 
         // Every surface is presented with premultiplied alpha so translucent
         // content shows through and background effects can be applied. A
         // compositor that does not support it keeps the swapchain opaque.
         var surface = try vulkan.Surface.create(
             self.vk,
-            @ptrCast(self.ctx.conn.display),
+            @ptrCast(self.ctx.globals.display),
             @ptrCast(win.surface),
             win.physicalWidth(),
             win.physicalHeight(),
@@ -265,7 +265,7 @@ pub const App = struct {
     /// visible to the engine until `beginAddView` completes.
     fn createView(self: *App, width: u32, height: u32) !*View {
         const id = self.reserveViewId();
-        const win = try self.ctx.conn.createWindow();
+        const win = try self.ctx.globals.createWindow();
         var owned = true;
         errdefer {
             if (owned) win.destroy(self.ctx.allocator);
@@ -273,7 +273,7 @@ pub const App = struct {
 
         // The initial configure normally carries the real size; these are the
         // fallback when the compositor leaves the choice to us.
-        const max_size = self.ctx.conn.maxContentSize();
+        const max_size = self.ctx.globals.maxContentSize();
         if (width > 0) win.width = @min(width, max_size.width);
         if (height > 0) win.height = @min(height, max_size.height);
         try self.ctx.conn.waitReady(win);
@@ -286,7 +286,7 @@ pub const App = struct {
     /// Create a toplevel from a windowing request and apply its properties.
     fn createToplevel(self: *App, req: *windowing.WindowRequest) !*View {
         const sized_to_content = req.sized_to_content != 0;
-        const max_size = self.ctx.conn.maxContentSize();
+        const max_size = self.ctx.globals.maxContentSize();
         // The first regular window adopts the implicit view. If the embedder
         // did not bootstrap a toplevel (or the implicit surface has another
         // role), create one lazily and never AddView it.
@@ -314,7 +314,7 @@ pub const App = struct {
                 else
                     600;
 
-                const win = try self.ctx.conn.createWindow();
+                const win = try self.ctx.globals.createWindow();
                 var owned = true;
                 errdefer if (owned) win.destroy(self.ctx.allocator);
                 if (width > 0) win.width = width;
@@ -449,7 +449,7 @@ pub const App = struct {
     fn createPopup(self: *App, req: *const windowing.WindowRequest) !*View {
         if (req.parent_view_id < 0) return error.InvalidParent;
         const parent = self.viewForId(req.parent_view_id) orelse return error.UnknownParent;
-        const max_size = self.ctx.conn.maxContentSize();
+        const max_size = self.ctx.globals.maxContentSize();
 
         var positioner = req.positioner;
         if (positioner.size.width == 0 or positioner.size.height == 0) positioner.size = req.size;
@@ -586,17 +586,14 @@ pub const App = struct {
     /// namespace. The caller owns the returned window until it is adopted.
     fn createLayerWindow(self: *App, req: *const windowing.WindowRequest) !*window.Window {
         const state = req.layer_surface;
-        const output = if (state.output < 0)
-            null
-        else blk: {
-            const index: usize = @intCast(state.output);
-            const outputs = self.ctx.conn.outputs.items;
-            if (index >= outputs.len) return error.UnknownOutput;
-            break :blk outputs[index];
-        };
+        const output = if (state.output) |output_id| blk: {
+            const target = self.ctx.globals.outputForId(std.mem.span(output_id)) orelse
+                return error.UnknownOutput;
+            break :blk target.proxy;
+        } else null;
 
-        const size = layerRequestSize(req, self.ctx.conn.maxContentSize());
-        return self.ctx.conn.createLayer(.{
+        const size = layerRequestSize(req, self.ctx.globals.maxContentSize());
+        return self.ctx.globals.createLayer(.{
             .state = state,
             .output = output,
             .namespace = if (state.namespace) |namespace| namespace else "filo",
@@ -612,7 +609,7 @@ pub const App = struct {
         view.engine_state = .added;
 
         const state = req.layer_surface;
-        const size = layerRequestSize(req, self.ctx.conn.maxContentSize());
+        const size = layerRequestSize(req, self.ctx.globals.maxContentSize());
         const current = view.win.role.layer.state;
 
         // Always refresh the sizing state: the new isolate may carry different
@@ -630,7 +627,9 @@ pub const App = struct {
 
         // The startup surface may already match this request exactly. Keep it
         // as-is: reconfiguring a layer surface that was adopted before the
-        // engine started races the first frame.
+        // engine started races the first frame. The output is creation-only:
+        // wlr-layer-shell cannot move an existing surface, so it is not
+        // compared here and a changed request keeps the original output.
         const same_surface = current.layer == state.layer and
             current.anchor == state.anchor and
             current.exclusive_zone == state.exclusive_zone and
@@ -894,6 +893,7 @@ pub const App = struct {
             .set_background_effect = bridgeSetBackgroundEffect,
             .remove_background_effect = bridgeRemoveBackgroundEffect,
             .background_effect_available = bridgeBackgroundEffectAvailable,
+            .list_outputs = bridgeListOutputs,
             .get_size = bridgeGetSize,
             .get_state = bridgeGetState,
             .get_capabilities = bridgeGetCapabilities,
@@ -1193,7 +1193,7 @@ pub const App = struct {
             .toplevel, .popup => return .unsupported,
         }
         // The input region is a wl_surface request, not layer-shell state.
-        app.ctx.conn.setSurfaceInputRegion(view.win.surface, layer.accepts_input != 0) catch
+        app.ctx.globals.setSurfaceInputRegion(view.win.surface, layer.accepts_input != 0) catch
             return .backend_failed;
         view.win.applyLayerSurface(layer.*) catch |err| return switch (err) {
             error.InvalidLayer,
@@ -1214,7 +1214,7 @@ pub const App = struct {
         const app: *App = @ptrCast(@alignCast(ctx.?));
         const view = app.viewForId(view_id) orelse return .unknown_view;
         if (region.width <= 0 or region.height <= 0) return .invalid_argument;
-        app.ctx.conn.setWindowBackgroundEffect(view.win, effect, region.*) catch |err| return switch (err) {
+        app.ctx.globals.setWindowBackgroundEffect(view.win, effect, region.*) catch |err| return switch (err) {
             error.BackgroundEffectUnavailable => .unsupported,
             else => .backend_failed,
         };
@@ -1228,7 +1228,7 @@ pub const App = struct {
     ) windowing.Status {
         const app: *App = @ptrCast(@alignCast(ctx.?));
         const view = app.viewForId(view_id) orelse return .unknown_view;
-        app.ctx.conn.removeWindowBackgroundEffect(view.win);
+        app.ctx.globals.removeWindowBackgroundEffect(view.win);
         view.win.commit();
         return .ok;
     }
@@ -1236,7 +1236,44 @@ pub const App = struct {
     fn bridgeBackgroundEffectAvailable(ctx: ?*anyopaque) bool {
         const app: *App = @ptrCast(@alignCast(ctx.?));
         if (!app.ctx_ready) return false;
-        return app.ctx.conn.backgroundEffectAvailable();
+        return app.ctx.globals.backgroundEffectAvailable();
+    }
+
+    fn bridgeListOutputs(
+        ctx: ?*anyopaque,
+        out: ?[*]windowing.OutputInfo,
+        capacity: u32,
+    ) u32 {
+        const app: *App = @ptrCast(@alignCast(ctx.?));
+        if (!app.ctx_ready) return 0;
+
+        const outputs = app.ctx.globals.outputs;
+
+        // Only outputs with a connector name have a stable id. An output that
+        // never received `wl_output.name` is not targetable across reconnects,
+        // so it is left out of the snapshot.
+        var total: usize = 0;
+        var it = outputs.first;
+        while (it) |node| : (it = node.next) {
+            if (connection.Output.fromNode(node).name != null) total += 1;
+        }
+
+        if (out) |buffer| {
+            const max = @as(usize, capacity);
+            var written: usize = 0;
+            it = outputs.first;
+            while (it) |node| : (it = node.next) {
+                const output = connection.Output.fromNode(node);
+                if (output.name == null) continue;
+                if (written >= max) break;
+                buffer[written] = .{
+                    .id = output.id.ptr,
+                    .description = if (output.description) |description| description.ptr else null,
+                };
+                written += 1;
+            }
+        }
+        return @intCast(total);
     }
 
     fn bridgeGetSize(
@@ -1306,7 +1343,7 @@ pub const App = struct {
 /// Build an `xdg_positioner` from the ABI positioner. The caller owns and
 /// destroys it.
 fn makePositioner(app: *App, p: windowing.Positioner) !*xdg.Positioner {
-    const positioner = try app.ctx.conn.wm_base.createPositioner();
+    const positioner = try app.ctx.globals.wm_base.?.createPositioner();
     errdefer positioner.destroy();
 
     positioner.setSize(@intCast(p.size.width), @intCast(p.size.height));
@@ -1840,9 +1877,9 @@ fn afterDispatch(self: *App, loop: *ev.Loop) void {
     // The compositor changed the output scale. Windows that receive a
     // per-surface preferred scale follow it themselves; the output-wide value
     // is only a fallback for older compositors.
-    if (self.ctx.conn.scale_dirty) {
-        self.ctx.conn.scale_dirty = false;
-        const ratio: f64 = @floatFromInt(self.ctx.conn.display_scale);
+    if (self.ctx.globals.scale_dirty) {
+        self.ctx.globals.scale_dirty = false;
+        const ratio: f64 = @floatFromInt(self.ctx.globals.display_scale);
         for (self.views.items) |view| {
             if (!view.win.scale_from_compositor) view.win.setPixelRatio(ratio);
         }
@@ -1903,9 +1940,9 @@ fn afterDispatch(self: *App, loop: *ev.Loop) void {
         if (view.engine_state == .added) view.emitWindowEvents(self.ctx.eng);
     }
 
-    self.ctx.eng.frame_period_ns = self.ctx.conn.frame_period_ns;
+    self.ctx.eng.frame_period_ns = self.ctx.globals.frame_period_ns;
     if (self.frame_clock) |clock| {
-        clock.setPeriod(self.ctx.conn.frame_period_ns);
+        clock.setPeriod(self.ctx.globals.frame_period_ns);
         clock.service();
     }
     self.ctx.conn.flush();

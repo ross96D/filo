@@ -121,6 +121,9 @@ class FakeBackend implements FiloWindowingBackend {
   bool get isBackgroundEffectAvailable => backgroundEffectAvailable;
 
   @override
+  List<FiloOutput> outputs = const <FiloOutput>[];
+
+  @override
   void setParent(int viewId, int parentViewId) =>
       calls.add('setParent:$viewId:$parentViewId');
 }

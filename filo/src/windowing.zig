@@ -65,14 +65,26 @@ pub const LayerSurface = extern struct {
     margin_right: i32,
     margin_bottom: i32,
     margin_left: i32,
-    /// -1 lets the compositor choose; otherwise an index into the connection's
-    /// outputs in registry order.
-    output: i32,
+    /// NUL-terminated stable output id (the connector name, e.g. "DP-1"), or
+    /// null to let the compositor choose. Only read during the create call:
+    /// wlr-layer-shell cannot move an existing surface to another output.
+    output: ?[*:0]const u8,
     /// NUL-terminated, nullable. Only read during the create call.
     namespace: ?[*:0]const u8,
     /// Whether the surface receives pointer/touch input. A wallpaper or
     /// overlay that should not intercept the desktop sets this to zero.
     accepts_input: u8,
+};
+
+/// One compositor output, as reported to Dart. All strings are NUL-terminated
+/// and valid only for the duration of the `filo_outputs` call.
+pub const OutputInfo = extern struct {
+    /// Stable id and connector name ("DP-1", "HDMI-A-1", ...). Always
+    /// non-null; the id survives an output being unplugged and plugged back
+    /// in.
+    id: [*:0]const u8,
+    /// Human-readable description, when the compositor provides one.
+    description: ?[*:0]const u8,
 };
 
 pub const Size = extern struct {
@@ -246,6 +258,7 @@ pub const Host = struct {
         set_background_effect: *const fn (ctx: ?*anyopaque, view_id: i64, effect: BackgroundEffect, region: *const Rect) Status,
         remove_background_effect: *const fn (ctx: ?*anyopaque, view_id: i64) Status,
         background_effect_available: *const fn (ctx: ?*anyopaque) bool,
+        list_outputs: *const fn (ctx: ?*anyopaque, out: ?[*]OutputInfo, capacity: u32) u32,
 
         get_size: *const fn (ctx: ?*anyopaque, view_id: i64, out: *Size) Status,
         get_state: *const fn (ctx: ?*anyopaque, view_id: i64, out: *u32) Status,
@@ -330,6 +343,10 @@ pub const Host = struct {
 
     pub fn backgroundEffectAvailable(self: Host) bool {
         return self.vtable.background_effect_available(self.ctx);
+    }
+
+    pub fn listOutputs(self: Host, out: ?[*]OutputInfo, capacity: u32) u32 {
+        return self.vtable.list_outputs(self.ctx, out, capacity);
     }
 
     pub fn getSize(self: Host, view_id: i64, out: *Size) Status {
@@ -485,6 +502,10 @@ pub export fn filo_background_effect_available() u8 {
     return if (host.backgroundEffectAvailable()) 1 else 0;
 }
 
+pub export fn filo_outputs(out: ?[*]OutputInfo, capacity: u32) u32 {
+    return host.listOutputs(out, capacity);
+}
+
 pub export fn filo_window_get_size(view_id: i64, out: ?*Size) i32 {
     const size = out orelse return @backingInt(Status.invalid_argument);
     return @backingInt(host.getSize(view_id, size));
@@ -528,6 +549,14 @@ test "the wire structs use C layout" {
     try std.testing.expectEqual(@as(usize, 40), @offsetOf(LayerSurface, "namespace"));
     try std.testing.expectEqual(@as(usize, 48), @offsetOf(LayerSurface, "accepts_input"));
     try std.testing.expectEqual(@as(usize, 56), @sizeOf(LayerSurface));
+
+    // Dart mirrors this struct field for field in `_OutputInfo`.
+    try std.testing.expectEqual(@as(usize, 0), @offsetOf(OutputInfo, "id"));
+    try std.testing.expectEqual(
+        @sizeOf(?*const anyopaque),
+        @offsetOf(OutputInfo, "description"),
+    );
+    try std.testing.expectEqual(2 * @sizeOf(?*const anyopaque), @sizeOf(OutputInfo));
 }
 
 var test_seen: i64 = 0;
@@ -588,6 +617,10 @@ fn testBackgroundEffectAvailable(_: ?*anyopaque) bool {
     return true;
 }
 
+fn testListOutputs(_: ?*anyopaque, _: ?[*]OutputInfo, _: u32) u32 {
+    return 0;
+}
+
 fn testStatusTitle(_: ?*anyopaque, _: i64, _: ?[*:0]const u8) Status {
     return .unsupported;
 }
@@ -628,6 +661,7 @@ test "the exported entry points forward to the host" {
             .set_background_effect = testSetBackgroundEffect,
             .remove_background_effect = testRemoveBackgroundEffect,
             .background_effect_available = testBackgroundEffectAvailable,
+            .list_outputs = testListOutputs,
             .get_size = testGetSize,
             .get_state = testGetU32,
             .get_capabilities = testGetU32,
@@ -654,6 +688,7 @@ test "the exported entry points forward to the host" {
     );
     try std.testing.expectEqual(@as(i32, 0), filo_window_remove_background_effect(7));
     try std.testing.expectEqual(@as(u8, 1), filo_background_effect_available());
+    try std.testing.expectEqual(@as(u32, 0), filo_outputs(null, 0));
 
     // A null or empty region and an unknown effect are rejected before the
     // host is consulted.

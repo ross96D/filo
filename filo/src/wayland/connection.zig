@@ -15,45 +15,48 @@ const window = @import("window.zig");
 const windowing = @import("../windowing.zig");
 const Context = @import("../context.zig").Context;
 
-const OutputInfo = struct {
-    name: u32,
-    version: u32,
+/// A bound compositor output. The id is the connector name (`DP-1`, ...) when
+/// the compositor provides one, so it survives an output being unplugged and
+/// plugged back in. `registry_name` is private: it is only the key for
+/// `wl_registry.global_remove`.
+pub const Output = struct {
+    /// Intrusive link in `Connection.outputs`.
+    node: std.DoublyLinkedList.Node = .{},
+    registry_name: u32,
+    proxy: *wl.Output,
+    /// Stable id exposed to Dart. Owned by `Globals`.
+    id: [:0]u8,
+    /// Connector name from `wl_output.name`, when available.
+    name: ?[:0]u8 = null,
+    /// Human-readable description from `wl_output.description`, when available.
+    description: ?[:0]u8 = null,
+    /// Current mode in physical pixels.
+    width: u32 = 0,
+    height: u32 = 0,
+    /// Integer buffer scale.
+    scale: u32 = 1,
+    /// Current mode refresh rate in mHz, or zero when unknown.
+    refresh_mhz: u32 = 0,
+
+    pub fn fromNode(node: *std.DoublyLinkedList.Node) *Output {
+        return @fieldParentPtr("node", node);
+    }
 };
 
-const Globals = struct {
+/// The registry and everything that is a Wayland global: the display and its
+/// registry, the compositor, xdg-shell, the data device manager, the optional
+/// protocol managers, and the outputs. This lives outside `Connection`; a
+/// `Connection` only references it.
+pub const Globals = struct {
     allocator: std.mem.Allocator,
+    display: *wl.Display,
+    registry: *wl.Registry,
+
     compositor: ?*wl.Compositor = null,
     wm_base: ?*xdg.WmBase = null,
     data_device_manager: ?*wl.DataDeviceManager = null,
     seat_name: ?u32 = null,
-    cursor_shape_manager_name: ?u32 = null,
-    cursor_shape_manager_version: u32 = 0,
-    /// Every output the registry advertised, in registry order.
-    outputs: std.ArrayListUnmanaged(OutputInfo) = .empty,
-    layer_shell_name: ?u32 = null,
-    layer_shell_version: u32 = 0,
-    activation_name: ?u32 = null,
-    activation_version: u32 = 0,
-    background_effect_name: ?u32 = null,
-    background_effect_version: u32 = 0,
-};
 
-/// The Wayland connection: the display, its global objects (compositor, xdg,
-/// data device manager), the seat and its input devices and clipboard, and the
-/// output whose mode is the display's refresh rate. One per process; it mints
-/// any number of `Window`s.
-pub const Connection = struct {
-    allocator: std.mem.Allocator,
-    display: *wl.Display,
-    registry: *wl.Registry,
-    compositor: *wl.Compositor,
-    wm_base: *xdg.WmBase,
-    data_device_manager: *wl.DataDeviceManager,
-    seat_name: u32,
-    seat: ?*wl.Seat = null,
-    /// Every bound `wl_output`, in registry order. The first one drives the
-    /// display metrics and the frame clock; layer surfaces can target any.
-    outputs: std.ArrayListUnmanaged(*wl.Output) = .empty,
     /// The compositor's wlr-layer-shell implementation, if it advertises one.
     layer_shell: ?*zwlr.LayerShellV1 = null,
     /// The compositor's xdg-activation support, if it advertises the global.
@@ -64,24 +67,18 @@ pub const Connection = struct {
     background_effect_manager: ?*ext.BackgroundEffectManagerV1 = null,
     /// Whether the compositor currently advertises the blur capability.
     blur_supported: bool = false,
-    pointer: ?*wl.Pointer = null,
-    keyboard: ?*wl.Keyboard = null,
     /// The compositor's cursor-shape-v1 support, if it advertises the global.
     /// Without it the named cursor requests are ignored, but `none` can still
     /// hide the pointer through `wl_pointer.set_cursor`.
     cursor_shape_manager: ?*wp.CursorShapeManagerV1 = null,
-    cursor_shape_device: ?*wp.CursorShapeDeviceV1 = null,
-    /// The last `wl_pointer.enter` serial: the only serial `set_shape` accepts.
-    pointer_enter_serial: ?u32 = null,
-    /// The most recent input serial. `xdg_popup.grab` needs one from the input
-    /// event that opened the popup.
-    last_serial: ?u32 = null,
-    /// The shape the framework last asked for, re-applied on pointer enter.
-    cursor: ?mouse_cursor.Cursor = null,
-    cursor_shape_warned: bool = false,
-    /// The engine-facing input and clipboard handlers, wired by `bindSeat`.
-    input: ?*input.Input = null,
-    clipboard: ?*clipboard.Clipboard = null,
+
+    /// Every currently connected output, in insertion order. The display
+    /// output drives the display metrics and the frame clock; layer surfaces
+    /// can target any of them.
+    outputs: std.DoublyLinkedList = .{},
+    /// The output currently used for display metrics and the frame clock. Null
+    /// before the first output is bound and after the last one is removed.
+    display_output: ?*Output = null,
     /// The output's current mode, for `FlutterEngineNotifyDisplayUpdate` and
     /// the frame clock.
     display_width: u32 = 0,
@@ -97,138 +94,116 @@ pub const Connection = struct {
     /// every window.
     scale_dirty: bool = false,
 
-    pub fn connect(allocator: std.mem.Allocator) !*Connection {
-        const display = try wl.Display.connect(null);
-        errdefer display.disconnect();
-        const registry = try display.getRegistry();
-        errdefer registry.destroy();
-
-        var globals = Globals{ .allocator = allocator };
-        defer globals.outputs.deinit(allocator);
-        registry.setListener(*Globals, registryListener, &globals);
-        if (display.roundtrip() != .SUCCESS) return error.RoundtripFailed;
-
-        const compositor = globals.compositor orelse return error.NoCompositor;
-        const wm_base = globals.wm_base orelse return error.NoXdgWmBase;
-        const data_device_manager = globals.data_device_manager orelse return error.NoDataDeviceManager;
-        const seat_name = globals.seat_name orelse return error.NoSeat;
-
-        const self = try allocator.create(Connection);
-        errdefer allocator.destroy(self);
-        self.* = .{
-            .allocator = allocator,
-            .display = display,
-            .registry = registry,
-            .compositor = compositor,
-            .wm_base = wm_base,
-            .data_device_manager = data_device_manager,
-            .seat_name = seat_name,
+    fn addOutput(self: *Globals, registry_name: u32, version: u32) !void {
+        const bind_version = @min(version, wl.Output.generated_version);
+        const proxy = try self.registry.bind(registry_name, wl.Output, bind_version);
+        errdefer if (proxy.getVersion() >= 3) {
+            proxy.release();
+        } else {
+            @as(*wl.Proxy, @ptrCast(proxy)).destroy();
         };
 
-        // Bind every output. The first one's mode events are what the display
-        // refreshes at and arrive on the roundtrips after this; the others are
-        // only targets for layer surfaces.
-        for (globals.outputs.items) |info| {
-            const version = @min(info.version, wl.Output.generated_version);
-            const output = registry.bind(info.name, wl.Output, version) catch continue;
-            // Only the first output's mode events matter for the frame rate
-            // and the display size; the others are layer-surface targets and
-            // still need a listener so their events are dispatched.
-            if (self.outputs.items.len == 0) {
-                output.setListener(*Connection, outputListener, self);
-            } else {
-                output.setListener(*Connection, ignoreOutput, self);
-            }
-            self.outputs.append(allocator, output) catch {
-                @as(*wl.Proxy, @ptrCast(output)).destroy();
-                continue;
-            };
-        }
+        const output = try self.allocator.create(Output);
+        errdefer self.allocator.destroy(output);
 
-        if (globals.cursor_shape_manager_name) |name| {
-            const version = @min(globals.cursor_shape_manager_version, wp.CursorShapeManagerV1.generated_version);
-            self.cursor_shape_manager = registry.bind(name, wp.CursorShapeManagerV1, version) catch null;
-        }
+        // Until the name event arrives, use a session-only fallback id. It is
+        // replaced by the connector name as soon as the compositor sends it.
+        const id = try self.allocator.printSentinel("wl-{d}", .{registry_name}, 0);
+        errdefer self.allocator.free(id);
 
-        if (globals.layer_shell_name) |name| {
-            const version = @min(globals.layer_shell_version, zwlr.LayerShellV1.generated_version);
-            self.layer_shell = registry.bind(name, zwlr.LayerShellV1, version) catch null;
-        }
+        output.* = .{
+            .registry_name = registry_name,
+            .proxy = proxy,
+            .id = id,
+        };
+        proxy.setListener(*Globals, outputListener, self);
+        self.outputs.append(&output.node);
 
-        if (globals.activation_name) |name| {
-            const version = @min(globals.activation_version, xdg.ActivationV1.generated_version);
-            self.activation = registry.bind(name, xdg.ActivationV1, version) catch null;
-        }
+        if (self.display_output == null) self.display_output = output;
+    }
 
-        if (globals.background_effect_name) |name| {
-            const version = @min(
-                globals.background_effect_version,
-                ext.BackgroundEffectManagerV1.generated_version,
-            );
-            self.background_effect_manager = registry.bind(name, ext.BackgroundEffectManagerV1, version) catch null;
-            if (self.background_effect_manager) |manager| {
-                manager.setListener(*Connection, backgroundEffectListener, self);
+    fn removeOutput(self: *Globals, registry_name: u32) void {
+        var found: ?*Output = null;
+        var it = self.outputs.first;
+        while (it) |node| : (it = node.next) {
+            const output = Output.fromNode(node);
+            if (output.registry_name == registry_name) {
+                found = output;
+                break;
             }
         }
+        const removed = found orelse return;
 
-        return self;
-    }
+        self.outputs.remove(&removed.node);
 
-    pub fn deinit(self: *Connection) void {
-        if (self.clipboard) |clip| clip.deinit();
-        if (self.cursor_shape_device) |device| device.destroy();
-        if (self.cursor_shape_manager) |manager| manager.destroy();
-        if (self.keyboard) |k| k.destroy();
-        if (self.pointer) |p| p.destroy();
-        for (self.outputs.items) |o| {
-            // `release` needs version 3; below that the proxy is all there is.
-            if (o.getVersion() >= 3) o.release() else @as(*wl.Proxy, @ptrCast(o)).destroy();
+        if (self.display_output == removed) {
+            self.display_output = if (self.outputs.first) |first|
+                Output.fromNode(first)
+            else
+                null;
+            self.applyDisplayMetrics();
         }
-        self.outputs.deinit(self.allocator);
-        if (self.seat) |s| s.destroy();
-        self.compositor.destroy();
-        self.wm_base.destroy();
-        if (self.layer_shell) |ls| {
-            // `destroy` needs version 3; below that drop the proxy directly.
-            if (ls.getVersion() >= 3) ls.destroy() else @as(*wl.Proxy, @ptrCast(ls)).destroy();
+        self.destroyOutput(removed);
+    }
+
+    fn destroyOutput(self: *Globals, output: *Output) void {
+        // `release` needs version 3; below that the proxy is all there is.
+        if (output.proxy.getVersion() >= 3) {
+            output.proxy.release();
+        } else {
+            @as(*wl.Proxy, @ptrCast(output.proxy)).destroy();
         }
-        if (self.activation) |activation| activation.destroy();
-        if (self.background_effect_manager) |manager| manager.destroy();
-        // `wl_data_device_manager` has no destructor below version 4, which is
-        // all we bind, so drop the proxy directly.
-        @as(*wl.Proxy, @ptrCast(self.data_device_manager)).destroy();
-        self.registry.destroy();
-        self.display.disconnect();
-        self.allocator.destroy(self);
+        self.allocator.free(output.id);
+        if (output.name) |name| self.allocator.free(name);
+        if (output.description) |description| self.allocator.free(description);
+        self.allocator.destroy(output);
     }
 
-    /// The fd the event loop watches for compositor events.
-    pub fn getFd(self: *const Connection) std.posix.fd_t {
-        return self.display.getFd();
+    /// Recompute the display-wide values from `display_output`.
+    fn applyDisplayMetrics(self: *Globals) void {
+        const output = self.display_output orelse {
+            self.display_width = 0;
+            self.display_height = 0;
+            self.refresh_mhz = 0;
+            self.display_scale = 1;
+            self.frame_period_ns = engine.default_frame_period_ns;
+            self.scale_dirty = true;
+            return;
+        };
+
+        self.display_width = output.width;
+        self.display_height = output.height;
+        self.refresh_mhz = output.refresh_mhz;
+        self.display_scale = @max(1, output.scale);
+        self.frame_period_ns = if (output.refresh_mhz > 0)
+            framePeriodNs(output.refresh_mhz)
+        else
+            engine.default_frame_period_ns;
+        self.scale_dirty = true;
     }
 
-    /// Read and dispatch one batch of compositor events. Called by the event
-    /// loop when the fd is readable, so the wait inside does not block.
-    pub fn dispatch(self: *Connection) !void {
-        if (self.display.prepareRead()) {
-            const err = self.display.readEvents();
-            if (err != .SUCCESS and err != .AGAIN) return error.DispatchFailed;
+    /// Resolve a stable output id (connector name) to the bound output.
+    pub fn outputForId(self: *const Globals, id: []const u8) ?*Output {
+        var it = self.outputs.first;
+        while (it) |node| : (it = node.next) {
+            const output = Output.fromNode(node);
+            if (std.mem.eql(u8, output.id, id)) return output;
         }
-        if (self.display.dispatchPending() != .SUCCESS) return error.DispatchFailed;
+        return null;
     }
 
-    /// Send any requests queued by the last dispatch.
-    pub fn flush(self: *Connection) void {
-        _ = self.display.flush();
+    fn outputForProxy(self: *const Globals, proxy: *wl.Output) ?*Output {
+        var it = self.outputs.first;
+        while (it) |node| : (it = node.next) {
+            const output = Output.fromNode(node);
+            if (output.proxy == proxy) return output;
+        }
+        return null;
     }
 
-    pub fn roundtrip(self: *Connection) !void {
-        if (self.display.roundtrip() != .SUCCESS) return error.RoundtripFailed;
-    }
-
-    /// The logical size of the first output, used as the ceiling for window
+    /// The logical size of the display output, used as the ceiling for window
     /// sizes. Falls back to a fixed value before the output mode is known.
-    pub fn maxContentSize(self: *const Connection) windowing.Size {
+    pub fn maxContentSize(self: *const Globals) windowing.Size {
         if (self.display_width == 0 or self.display_height == 0) {
             return .{
                 .width = window.fallback_max_content_size,
@@ -244,10 +219,10 @@ pub const Connection = struct {
     }
 
     /// Create a toplevel window on this connection.
-    pub fn createWindow(self: *Connection) !*window.Window {
-        const surface = try self.compositor.createSurface();
+    pub fn createWindow(self: *Globals) !*window.Window {
+        const surface = try self.compositor.?.createSurface();
         errdefer surface.destroy();
-        const xdg_surface = try self.wm_base.getXdgSurface(surface);
+        const xdg_surface = try self.wm_base.?.getXdgSurface(surface);
         errdefer xdg_surface.destroy();
         const toplevel = try xdg_surface.getToplevel();
         errdefer toplevel.destroy();
@@ -279,10 +254,10 @@ pub const Connection = struct {
 
     /// Create a wlr-layer-shell surface. Fails with `error.LayerShellUnavailable`
     /// when the compositor does not implement `zwlr_layer_shell_v1`.
-    pub fn createLayer(self: *Connection, options: LayerOptions) !*window.Window {
+    pub fn createLayer(self: *Globals, options: LayerOptions) !*window.Window {
         const layer_shell = self.layer_shell orelse return error.LayerShellUnavailable;
 
-        const surface = try self.compositor.createSurface();
+        const surface = try self.compositor.?.createSurface();
         errdefer surface.destroy();
 
         const layer: zwlr.LayerShellV1.Layer = switch (options.state.layer) {
@@ -324,19 +299,19 @@ pub const Connection = struct {
 
     /// Make a surface's input region empty (click-through) or restore the
     /// default whole-surface region. Applied by the next `wl_surface.commit`.
-    pub fn setSurfaceInputRegion(self: *Connection, surface: *wl.Surface, accepts_input: bool) !void {
+    pub fn setSurfaceInputRegion(self: *Globals, surface: *wl.Surface, accepts_input: bool) !void {
         if (accepts_input) {
             surface.setInputRegion(null);
             return;
         }
-        const region = try self.compositor.createRegion();
+        const region = try self.compositor.?.createRegion();
         defer region.destroy();
         surface.setInputRegion(region);
     }
 
     /// Whether the compositor advertises ext-background-effect and the blur
     /// capability. This is a snapshot of the latest capabilities event.
-    pub fn backgroundEffectAvailable(self: *const Connection) bool {
+    pub fn backgroundEffectAvailable(self: *const Globals) bool {
         return self.background_effect_manager != null and self.blur_supported;
     }
 
@@ -348,7 +323,7 @@ pub const Connection = struct {
     /// Fails with `error.BackgroundEffectUnavailable` when the compositor does
     /// not implement ext-background-effect or does not advertise blur.
     pub fn setWindowBackgroundEffect(
-        self: *Connection,
+        self: *Globals,
         win: *window.Window,
         effect: windowing.BackgroundEffect,
         region: windowing.Rect,
@@ -368,7 +343,7 @@ pub const Connection = struct {
 
         // `wl_region` has copy semantics here: the compositor copies it into
         // the pending surface state, so it can be destroyed immediately.
-        const wl_region = try self.compositor.createRegion();
+        const wl_region = try self.compositor.?.createRegion();
         defer wl_region.destroy();
         wl_region.add(region.x, region.y, region.width, region.height);
         effect_surface.setBlurRegion(wl_region);
@@ -376,8 +351,246 @@ pub const Connection = struct {
 
     /// Remove the background effect from `win`'s surface. The request is
     /// double-buffered, so the caller commits it.
-    pub fn removeWindowBackgroundEffect(_: *Connection, win: *window.Window) void {
+    pub fn removeWindowBackgroundEffect(_: *Globals, win: *window.Window) void {
         if (win.background_effect) |effect_surface| effect_surface.setBlurRegion(null);
+    }
+
+    fn backgroundEffectListener(
+        _: *ext.BackgroundEffectManagerV1,
+        event: ext.BackgroundEffectManagerV1.Event,
+        self: *Globals,
+    ) void {
+        switch (event) {
+            .capabilities => |caps| self.blur_supported = caps.flags.blur,
+        }
+    }
+
+    fn outputListener(proxy: *wl.Output, event: wl.Output.Event, self: *Globals) void {
+        const output = self.outputForProxy(proxy) orelse return;
+        switch (event) {
+            .mode => |mode| {
+                // Modes that are not current are what the output *could* do.
+                if (!mode.flags.current) return;
+                if (mode.width <= 0 or mode.height <= 0) return;
+                output.width = @intCast(mode.width);
+                output.height = @intCast(mode.height);
+                output.refresh_mhz = if (mode.refresh > 0) @intCast(mode.refresh) else 0;
+                if (output == self.display_output) self.applyDisplayMetrics();
+            },
+            .scale => |value| {
+                // `wl_output.scale` is already the integer scale a client
+                // should render at; compositors with fractional scaling send
+                // its ceiling (1.5 -> 2) so clients without fractional support
+                // can still render sharply.
+                if (value.factor <= 0) return;
+                output.scale = @intCast(value.factor);
+                if (output == self.display_output) self.applyDisplayMetrics();
+            },
+            .name => |event_name| {
+                const name = std.mem.span(event_name.name);
+                const new_name = self.allocator.dupeSentinel(u8, name, 0) catch return;
+                const new_id = self.allocator.dupeSentinel(u8, name, 0) catch {
+                    self.allocator.free(new_name);
+                    return;
+                };
+                if (output.name) |old| self.allocator.free(old);
+                self.allocator.free(output.id);
+                output.name = new_name;
+                output.id = new_id;
+            },
+            .description => |event_description| {
+                const description = std.mem.span(event_description.description);
+                const owned = self.allocator.dupeSentinel(u8, description, 0) catch return;
+                if (output.description) |old| self.allocator.free(old);
+                output.description = owned;
+            },
+            else => {},
+        }
+    }
+
+    fn registryListener(registry: *wl.Registry, event: wl.Registry.Event, self: *Globals) void {
+        switch (event) {
+            .global => |global| {
+                if (std.mem.orderZ(u8, global.interface, wl.Compositor.interface.name) == .eq) {
+                    // Version 3 adds `wl_surface.set_buffer_scale`, which is
+                    // how the embedder implements HiDPI.
+                    const version = @min(global.version, wl.Compositor.generated_version);
+                    self.compositor = registry.bind(global.name, wl.Compositor, version) catch return;
+                } else if (std.mem.orderZ(u8, global.interface, xdg.WmBase.interface.name) == .eq) {
+                    // Bind as high as the compositor advertises (capped by the
+                    // generated protocol) so xdg_toplevel.configure_bounds (v4)
+                    // and wm_capabilities (v5) are delivered.
+                    const version = @min(global.version, xdg.WmBase.generated_version);
+                    self.wm_base = registry.bind(global.name, xdg.WmBase, version) catch return;
+                } else if (std.mem.orderZ(u8, global.interface, wl.DataDeviceManager.interface.name) == .eq) {
+                    self.data_device_manager = registry.bind(global.name, wl.DataDeviceManager, @min(global.version, 3)) catch return;
+                } else if (std.mem.orderZ(u8, global.interface, wl.Seat.interface.name) == .eq) {
+                    self.seat_name = global.name;
+                } else if (std.mem.orderZ(u8, global.interface, wl.Output.interface.name) == .eq) {
+                    self.addOutput(global.name, global.version) catch {};
+                } else if (std.mem.orderZ(u8, global.interface, wp.CursorShapeManagerV1.interface.name) == .eq) {
+                    if (self.cursor_shape_manager == null) {
+                        const version = @min(global.version, wp.CursorShapeManagerV1.generated_version);
+                        self.cursor_shape_manager = registry.bind(global.name, wp.CursorShapeManagerV1, version) catch null;
+                    }
+                } else if (std.mem.orderZ(u8, global.interface, zwlr.LayerShellV1.interface.name) == .eq) {
+                    if (self.layer_shell == null) {
+                        const version = @min(global.version, zwlr.LayerShellV1.generated_version);
+                        self.layer_shell = registry.bind(global.name, zwlr.LayerShellV1, version) catch null;
+                    }
+                } else if (std.mem.orderZ(u8, global.interface, xdg.ActivationV1.interface.name) == .eq) {
+                    if (self.activation == null) {
+                        const version = @min(global.version, xdg.ActivationV1.generated_version);
+                        self.activation = registry.bind(global.name, xdg.ActivationV1, version) catch null;
+                    }
+                } else if (std.mem.orderZ(u8, global.interface, ext.BackgroundEffectManagerV1.interface.name) == .eq) {
+                    if (self.background_effect_manager == null) {
+                        const version = @min(
+                            global.version,
+                            ext.BackgroundEffectManagerV1.generated_version,
+                        );
+                        self.background_effect_manager = registry.bind(
+                            global.name,
+                            ext.BackgroundEffectManagerV1,
+                            version,
+                        ) catch null;
+                        if (self.background_effect_manager) |manager| {
+                            manager.setListener(*Globals, backgroundEffectListener, self);
+                        }
+                    }
+                }
+            },
+            .global_remove => |removed| self.removeOutput(removed.name),
+        }
+    }
+
+    pub fn connect(allocator: std.mem.Allocator) !*Globals {
+        const display = try wl.Display.connect(null);
+        errdefer display.disconnect();
+        const registry = try display.getRegistry();
+        errdefer registry.destroy();
+
+        const self = try allocator.create(Globals);
+        self.* = .{
+            .allocator = allocator,
+            .display = display,
+            .registry = registry,
+        };
+        errdefer {
+            self.destroyResources();
+            allocator.destroy(self);
+        }
+
+        // A proxy can only have one dispatcher. Install it once, on the
+        // long-lived Globals that handles both discovery and later hotplug.
+        registry.setListener(*Globals, registryListener, self);
+
+        if (display.roundtrip() != .SUCCESS) return error.RoundtripFailed;
+
+        _ = self.compositor orelse return error.NoCompositor;
+        _ = self.wm_base orelse return error.NoXdgWmBase;
+        _ = self.data_device_manager orelse return error.NoDataDeviceManager;
+        _ = self.seat_name orelse return error.NoSeat;
+
+        // Outputs are bound while the registry events are dispatched; this
+        // roundtrip delivers their name/description/mode/scale events.
+        if (display.roundtrip() != .SUCCESS) return error.RoundtripFailed;
+
+        return self;
+    }
+
+    pub fn deinit(self: *Globals) void {
+        self.destroyResources();
+        self.registry.destroy();
+        self.display.disconnect();
+        self.allocator.destroy(self);
+    }
+
+    fn destroyResources(self: *Globals) void {
+        var it = self.outputs.first;
+        while (it) |node| {
+            const next = node.next;
+            self.destroyOutput(Output.fromNode(node));
+            it = next;
+        }
+        if (self.cursor_shape_manager) |manager| manager.destroy();
+        if (self.layer_shell) |ls| {
+            // `destroy` needs version 3; below that drop the proxy directly.
+            if (ls.getVersion() >= 3) ls.destroy() else @as(*wl.Proxy, @ptrCast(ls)).destroy();
+        }
+        if (self.activation) |activation| activation.destroy();
+        if (self.background_effect_manager) |manager| manager.destroy();
+        // `wl_data_device_manager` has no destructor below version 4, which is
+        // all we bind, so drop the proxy directly.
+        if (self.data_device_manager) |manager| @as(*wl.Proxy, @ptrCast(manager)).destroy();
+        if (self.wm_base) |wm_base| wm_base.destroy();
+        if (self.compositor) |compositor| compositor.destroy();
+    }
+};
+
+/// The per-session side of the Wayland connection: the seat and its input
+/// devices, the clipboard, and the connections to `Globals`. A `Connection`
+/// does not own the registry or any global object; `Globals` does.
+pub const Connection = struct {
+    allocator: std.mem.Allocator,
+    globals: *Globals,
+
+    seat: ?*wl.Seat = null,
+    pointer: ?*wl.Pointer = null,
+    keyboard: ?*wl.Keyboard = null,
+    cursor_shape_device: ?*wp.CursorShapeDeviceV1 = null,
+    /// The last `wl_pointer.enter` serial: the only serial `set_shape` accepts.
+    pointer_enter_serial: ?u32 = null,
+    /// The most recent input serial. `xdg_popup.grab` needs one from the input
+    /// event that opened the popup.
+    last_serial: ?u32 = null,
+    /// The shape the framework last asked for, re-applied on pointer enter.
+    cursor: ?mouse_cursor.Cursor = null,
+    cursor_shape_warned: bool = false,
+    /// The engine-facing input and clipboard handlers, wired by `bindSeat`.
+    input: ?*input.Input = null,
+    clipboard: ?*clipboard.Clipboard = null,
+
+    pub fn initConnection(allocator: std.mem.Allocator, globals: *Globals) !*Connection {
+        const self = try allocator.create(Connection);
+        self.* = .{
+            .allocator = allocator,
+            .globals = globals,
+        };
+        return self;
+    }
+
+    pub fn deinit(self: *Connection) void {
+        if (self.clipboard) |clip| clip.deinit();
+        if (self.cursor_shape_device) |device| device.destroy();
+        if (self.keyboard) |k| k.destroy();
+        if (self.pointer) |p| p.destroy();
+        if (self.seat) |s| s.destroy();
+        self.allocator.destroy(self);
+    }
+
+    /// The fd the event loop watches for compositor events.
+    pub fn getFd(self: *const Connection) std.posix.fd_t {
+        return self.globals.display.getFd();
+    }
+
+    /// Read and dispatch one batch of compositor events. Called by the event
+    /// loop when the fd is readable, so the wait inside does not block.
+    pub fn dispatch(self: *Connection) !void {
+        if (self.globals.display.prepareRead()) {
+            const err = self.globals.display.readEvents();
+            if (err != .SUCCESS and err != .AGAIN) return error.DispatchFailed;
+        }
+        if (self.globals.display.dispatchPending() != .SUCCESS) return error.DispatchFailed;
+    }
+
+    /// Send any requests queued by the last dispatch.
+    pub fn flush(self: *Connection) void {
+        _ = self.globals.display.flush();
+    }
+
+    pub fn roundtrip(self: *Connection) !void {
+        if (self.globals.display.roundtrip() != .SUCCESS) return error.RoundtripFailed;
     }
 
     /// Whether an explicit popup grab can be sent right now: there must be a
@@ -395,9 +608,9 @@ pub const Connection = struct {
         positioner: *xdg.Positioner,
         grab: bool,
     ) !*window.Window {
-        const surface = try self.compositor.createSurface();
+        const surface = try self.globals.compositor.?.createSurface();
         errdefer surface.destroy();
-        const xdg_surface = try self.wm_base.getXdgSurface(surface);
+        const xdg_surface = try self.globals.wm_base.?.getXdgSurface(surface);
         errdefer xdg_surface.destroy();
         const parent_xdg_surface: ?*xdg.Surface = switch (parent.role) {
             .toplevel => |toplevel| toplevel.xdg_surface,
@@ -428,7 +641,7 @@ pub const Connection = struct {
                 .popup = popup,
             } },
             window.default_size,
-            self.maxContentSize(),
+            self.globals.maxContentSize(),
         );
     }
 
@@ -439,11 +652,11 @@ pub const Connection = struct {
         while (!win.configured) try self.roundtrip();
         // The output's mode arrives in response to the bind, which happened
         // before this; one more roundtrip makes sure it has been dispatched.
-        if (self.refresh_mhz == 0) try self.roundtrip();
+        if (self.globals.refresh_mhz == 0) try self.roundtrip();
         // Apply the buffer scale the compositor reported. The per-surface
         // preferred scale is authoritative; fall back to the output scale for
         // compositors older than core Wayland 6.
-        if (!win.scale_from_compositor) win.setPixelRatio(@floatFromInt(self.display_scale));
+        if (!win.scale_from_compositor) win.setPixelRatio(@floatFromInt(self.globals.display_scale));
         win.scale_dirty = false;
         // The caller creates the swapchain and sends the initial window metrics
         // from `width`/`height` right after this, so a configure that arrived
@@ -455,7 +668,7 @@ pub const Connection = struct {
     /// engine-facing input handler.
     pub fn bindSeat(self: *Connection, ctx: *Context, inp: *input.Input) !void {
         self.input = inp;
-        self.seat = try self.registry.bind(self.seat_name, wl.Seat, 8);
+        self.seat = try self.globals.registry.bind(self.globals.seat_name.?, wl.Seat, 8);
         self.seat.?.setListener(*Connection, seatListener, self);
         try self.roundtrip();
 
@@ -491,46 +704,6 @@ pub const Connection = struct {
         }
     }
 
-    fn ignoreOutput(_: *wl.Output, _: wl.Output.Event, _: *Connection) void {}
-
-    fn backgroundEffectListener(
-        _: *ext.BackgroundEffectManagerV1,
-        event: ext.BackgroundEffectManagerV1.Event,
-        self: *Connection,
-    ) void {
-        switch (event) {
-            .capabilities => |caps| self.blur_supported = caps.flags.blur,
-        }
-    }
-
-    fn outputListener(_: *wl.Output, event: wl.Output.Event, self: *Connection) void {
-        switch (event) {
-            .mode => |mode| {
-                // Modes that are not current are what the output *could* do.
-                if (!mode.flags.current) return;
-                if (mode.width <= 0 or mode.height <= 0) return;
-                self.display_width = @intCast(mode.width);
-                self.display_height = @intCast(mode.height);
-                // Zero means the compositor does not know the refresh rate.
-                if (mode.refresh <= 0) return;
-                self.refresh_mhz = @intCast(mode.refresh);
-                self.frame_period_ns = framePeriodNs(self.refresh_mhz);
-            },
-            .scale => |value| {
-                // `wl_output.scale` is already the integer scale a client
-                // should render at; compositors with fractional scaling send
-                // its ceiling (1.5 -> 2) so clients without fractional support
-                // can still render sharply.
-                if (value.factor <= 0) return;
-                const factor: u32 = @intCast(value.factor);
-                if (factor == self.display_scale) return;
-                self.display_scale = factor;
-                self.scale_dirty = true;
-            },
-            else => {},
-        }
-    }
-
     fn seatListener(seat: *wl.Seat, event: wl.Seat.Event, self: *Connection) void {
         switch (event) {
             .capabilities => |caps| {
@@ -538,7 +711,7 @@ pub const Connection = struct {
                     const pointer = seat.getPointer() catch return;
                     self.pointer = pointer;
                     pointer.setListener(*Connection, pointerListener, self);
-                    if (self.cursor_shape_manager) |manager| {
+                    if (self.globals.cursor_shape_manager) |manager| {
                         self.cursor_shape_device = manager.getPointer(pointer) catch null;
                     }
                 }
@@ -617,55 +790,6 @@ pub const Connection = struct {
                 inp.updateModifiers(m.mods_depressed, m.mods_latched, m.mods_locked, m.group);
             },
             else => {},
-        }
-    }
-
-    fn registryListener(registry: *wl.Registry, event: wl.Registry.Event, globals: *Globals) void {
-        switch (event) {
-            .global => |global| {
-                if (std.mem.orderZ(u8, global.interface, wl.Compositor.interface.name) == .eq) {
-                    // Version 3 adds `wl_surface.set_buffer_scale`, which is
-                    // how the embedder implements HiDPI.
-                    const version = @min(global.version, wl.Compositor.generated_version);
-                    globals.compositor = registry.bind(global.name, wl.Compositor, version) catch return;
-                } else if (std.mem.orderZ(u8, global.interface, xdg.WmBase.interface.name) == .eq) {
-                    // Bind as high as the compositor advertises (capped by the
-                    // generated protocol) so xdg_toplevel.configure_bounds (v4)
-                    // and wm_capabilities (v5) are delivered.
-                    const version = @min(global.version, xdg.WmBase.generated_version);
-                    globals.wm_base = registry.bind(global.name, xdg.WmBase, version) catch return;
-                } else if (std.mem.orderZ(u8, global.interface, wl.DataDeviceManager.interface.name) == .eq) {
-                    globals.data_device_manager = registry.bind(global.name, wl.DataDeviceManager, @min(global.version, 3)) catch return;
-                } else if (std.mem.orderZ(u8, global.interface, wl.Seat.interface.name) == .eq) {
-                    globals.seat_name = global.name;
-                } else if (std.mem.orderZ(u8, global.interface, wl.Output.interface.name) == .eq) {
-                    globals.outputs.append(globals.allocator, .{
-                        .name = global.name,
-                        .version = global.version,
-                    }) catch return;
-                } else if (std.mem.orderZ(u8, global.interface, wp.CursorShapeManagerV1.interface.name) == .eq) {
-                    if (globals.cursor_shape_manager_name == null) {
-                        globals.cursor_shape_manager_name = global.name;
-                        globals.cursor_shape_manager_version = global.version;
-                    }
-                } else if (std.mem.orderZ(u8, global.interface, zwlr.LayerShellV1.interface.name) == .eq) {
-                    if (globals.layer_shell_name == null) {
-                        globals.layer_shell_name = global.name;
-                        globals.layer_shell_version = global.version;
-                    }
-                } else if (std.mem.orderZ(u8, global.interface, xdg.ActivationV1.interface.name) == .eq) {
-                    if (globals.activation_name == null) {
-                        globals.activation_name = global.name;
-                        globals.activation_version = global.version;
-                    }
-                } else if (std.mem.orderZ(u8, global.interface, ext.BackgroundEffectManagerV1.interface.name) == .eq) {
-                    if (globals.background_effect_name == null) {
-                        globals.background_effect_name = global.name;
-                        globals.background_effect_version = global.version;
-                    }
-                }
-            },
-            .global_remove => {},
         }
     }
 };

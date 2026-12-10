@@ -39,6 +39,17 @@ class FiloWindowingOwner implements WindowingOwner {
   /// Whether the compositor currently advertises the blur background effect.
   bool get isBackgroundEffectAvailable => backend.isBackgroundEffectAvailable;
 
+  /// A snapshot of the outputs currently advertised by the compositor.
+  List<FiloOutput> get outputs => backend.outputs;
+
+  /// Finds an output by its stable id, or null when it is not connected.
+  FiloOutput? outputById(String id) {
+    for (final output in outputs) {
+      if (output.id == id) return output;
+    }
+    return null;
+  }
+
   /// Resolves a view id to a Flutter view.
   ///
   /// Defaults to searching `PlatformDispatcher.views`. Tests can inject a

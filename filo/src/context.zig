@@ -11,6 +11,7 @@ const engine = @import("engine.zig");
 pub const Context = struct {
     allocator: std.mem.Allocator,
     loop: *ev.Loop,
+    globals: *connection.Globals,
     conn: *connection.Connection,
     eng: *engine.Engine,
 };

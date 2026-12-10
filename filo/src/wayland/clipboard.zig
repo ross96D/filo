@@ -84,7 +84,7 @@ pub const Clipboard = struct {
     poll: ev.PipePoll = .init(-1, .read),
 
     pub fn init(ctx: *Context, seat: *wl.Seat) !*Clipboard {
-        const device = try ctx.conn.data_device_manager.getDataDevice(seat);
+        const device = try ctx.globals.data_device_manager.?.getDataDevice(seat);
         const self = try ctx.allocator.create(Clipboard);
         self.* = .{
             .ctx = ctx,
@@ -119,13 +119,13 @@ pub const Clipboard = struct {
         self.source_text.appendSlice(self.ctx.allocator, text) catch return;
 
         if (self.source == null) {
-            const source = self.ctx.conn.data_device_manager.createDataSource() catch return;
+            const source = self.ctx.globals.data_device_manager.?.createDataSource() catch return;
             for (mimes) |mime| source.offer(mime);
             source.setListener(*Clipboard, sourceListener, self);
             self.source = source;
         }
         self.device.setSelection(self.source.?, self.serial);
-        _ = self.ctx.conn.display.flush();
+        _ = self.ctx.globals.display.flush();
     }
 
     /// Whether the current selection offers text we can read.
@@ -148,7 +148,7 @@ pub const Clipboard = struct {
         // The write end must stay open (and valid) until the request has been
         // flushed: libwayland only hands the descriptor to the kernel when the
         // request is actually sent.
-        if (self.ctx.conn.display.flush() != .SUCCESS) {
+        if (self.ctx.globals.display.flush() != .SUCCESS) {
             // TODO 3: maybe we could do better if it fails with EWOULDBLOCK or EAGAIN
             _ = std.os.linux.close(fds[1]);
             _ = std.os.linux.close(fds[0]);

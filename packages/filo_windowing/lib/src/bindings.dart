@@ -87,13 +87,17 @@ final class _LayerSurface extends Struct {
   @Int32()
   external int marginLeft;
 
-  @Int32()
-  external int output;
+  external Pointer<Utf8> output;
 
   external Pointer<Utf8> namespace;
 
   @Uint8()
   external int acceptsInput;
+}
+
+final class _OutputInfo extends Struct {
+  external Pointer<Utf8> id;
+  external Pointer<Utf8> description;
 }
 
 final class _WindowRequest extends Struct {
@@ -254,6 +258,9 @@ external int _removeBackgroundEffect(int viewId);
 @Native<Uint8 Function()>(symbol: 'filo_background_effect_available')
 external int _backgroundEffectAvailable();
 
+@Native<Uint32 Function(Pointer<_OutputInfo>, Uint32)>(symbol: 'filo_outputs')
+external int _outputs(Pointer<_OutputInfo> out, int capacity);
+
 //------------------------------------------------------------------------------
 // Native backend
 //------------------------------------------------------------------------------
@@ -283,6 +290,9 @@ class FiloNativeBackend implements FiloWindowingBackend {
     final namespacePtr = request.layer == null
         ? nullptr
         : request.layer!.namespace.toNativeUtf8();
+    final outputPtr = request.layer?.output == null
+        ? nullptr
+        : request.layer!.output!.toNativeUtf8();
     try {
       final ref = requestPtr.ref;
       ref.kind = request.kind.index;
@@ -301,7 +311,12 @@ class FiloNativeBackend implements FiloWindowingBackend {
       ref.parentViewId = request.parentViewId;
       ref.preferredViewId = request.preferredViewId;
       _writePositioner(ref.positioner, request.positioner);
-      _writeLayerSurface(ref.layerSurface, request.layer, namespacePtr);
+      _writeLayerSurface(
+        ref.layerSurface,
+        request.layer,
+        namespacePtr,
+        outputPtr,
+      );
 
       _check(_create(requestPtr, handlePtr), 'createWindow');
 
@@ -329,6 +344,7 @@ class FiloNativeBackend implements FiloWindowingBackend {
     } finally {
       if (titlePtr != nullptr) malloc.free(titlePtr);
       if (namespacePtr != nullptr) malloc.free(namespacePtr);
+      if (outputPtr != nullptr) malloc.free(outputPtr);
       calloc.free(requestPtr);
       calloc.free(handlePtr);
     }
@@ -476,7 +492,8 @@ class FiloNativeBackend implements FiloWindowingBackend {
     final ptr = calloc<_LayerSurface>();
     final namespacePtr = surface.namespace.toNativeUtf8();
     try {
-      _writeLayerSurface(ptr.ref, surface, namespacePtr);
+      // Output is creation-only and ignored by the update path.
+      _writeLayerSurface(ptr.ref, surface, namespacePtr, nullptr);
       _check(_updateLayerSurface(viewId, ptr), 'updateLayerSurface');
     } finally {
       malloc.free(namespacePtr);
@@ -519,6 +536,29 @@ class FiloNativeBackend implements FiloWindowingBackend {
 
   @override
   bool get isBackgroundEffectAvailable => _backgroundEffectAvailable() != 0;
+
+  @override
+  List<FiloOutput> get outputs {
+    final count = _outputs(nullptr, 0);
+    if (count == 0) return const <FiloOutput>[];
+
+    final infos = calloc<_OutputInfo>(count);
+    try {
+      final written = _outputs(infos, count);
+      final length = written < count ? written : count;
+      return List<FiloOutput>.generate(length, (index) {
+        final info = infos[index];
+        return FiloOutput(
+          id: info.id.toDartString(),
+          description: info.description == nullptr
+              ? null
+              : info.description.toDartString(),
+        );
+      }, growable: false);
+    } finally {
+      calloc.free(infos);
+    }
+  }
 
   void _forget(int viewId) {
     final record = _windows.remove(viewId);
@@ -616,6 +656,7 @@ void _writeLayerSurface(
   _LayerSurface out,
   FiloLayerSurface? layer,
   Pointer<Utf8> namespace,
+  Pointer<Utf8> output,
 ) {
   if (layer == null) {
     out.layer = 0;
@@ -626,7 +667,7 @@ void _writeLayerSurface(
     out.marginRight = 0;
     out.marginBottom = 0;
     out.marginLeft = 0;
-    out.output = -1;
+    out.output = nullptr;
     out.namespace = nullptr;
     out.acceptsInput = 1;
     return;
@@ -640,7 +681,7 @@ void _writeLayerSurface(
   out.marginRight = layer.margin.right;
   out.marginBottom = layer.margin.bottom;
   out.marginLeft = layer.margin.left;
-  out.output = layer.output;
+  out.output = output;
   out.namespace = namespace;
   out.acceptsInput = layer.acceptsInput ? 1 : 0;
 }

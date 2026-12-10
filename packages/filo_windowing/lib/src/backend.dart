@@ -108,6 +108,12 @@ abstract interface class FiloWindowingBackend {
   /// capability.
   bool get isBackgroundEffectAvailable;
 
+  /// A snapshot of the outputs currently advertised by the compositor.
+  ///
+  /// An output's [FiloOutput.id] is stable while the compositor keeps the same
+  /// connector, so it can be stored and used again after an unplug/replug.
+  List<FiloOutput> get outputs;
+
   /// Set the native parent, or detach it when [parentViewId] is -1.
   void setParent(int viewId, int parentViewId);
 }

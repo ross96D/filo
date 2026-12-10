@@ -69,7 +69,7 @@ pub const Window = struct {
     content_min_height: u32 = 1,
     content_max_width: u32 = fallback_max_content_size,
     content_max_height: u32 = fallback_max_content_size,
-    /// The maximum logical size of the first output. It caps unbounded
+    /// The maximum logical size of the display output. It caps unbounded
     /// content, initial sizes and explicit resize requests. Explicit
     /// window-size constraints are still respected.
     max_width: u32 = fallback_max_content_size,
@@ -283,7 +283,10 @@ pub const Window = struct {
         layer.layer_surface.setKeyboardInteractivity(interactivity);
 
         layer.state = state;
+        // Namespace and output are creation-only and their pointers are only
+        // valid during the call that supplied them.
         layer.state.namespace = null;
+        layer.state.output = null;
     }
 
     /// Change the layer surface's requested size. The compositor may ignore it

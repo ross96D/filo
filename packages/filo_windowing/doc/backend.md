@@ -189,7 +189,7 @@ carries:
 | `exclusiveZone` | Reserved space; -1 ignores other zones |
 | `keyboardInteractivity` | `none`, `exclusive`, or `onDemand` |
 | `margin` | Distance from the anchored edges |
-| `output` | Registry index of the target output, or -1 |
+| `output` | Stable output id (the connector name, e.g. `DP-1`), or null |
 | `namespace` | Non-empty role namespace, e.g. `my-bar` |
 | `acceptsInput` | Whether the surface receives pointer/touch input |
 
@@ -197,6 +197,10 @@ The backend must reject a zero width or height that is not anchored to both
 opposite edges. The output and namespace are fixed at creation;
 `updateLayerSurface` applies the remaining double-buffered properties. A
 compositor without wlr-layer-shell reports the create as unsupported (status 3).
+
+Output ids are stable for the compositor session: the same connector keeps the
+same id after an unplug/replug. The backend reports the current outputs through
+`outputs`; an id that is not currently connected is rejected at create time.
 
 Layer surfaces may be transparent; the Filo embedder presents them with
 premultiplied alpha when the compositor supports it.

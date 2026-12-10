@@ -142,7 +142,9 @@ pub const Runtime = struct {
             .dart_entrypoint_args = config.dart_entrypoint_args,
         };
 
-        const conn = try connection.Connection.connect(allocator);
+        const globals = try connection.Globals.connect(allocator);
+        errdefer globals.deinit();
+        const conn = try connection.Connection.initConnection(allocator, globals);
         errdefer conn.deinit();
 
         // The bootstrap window must exist before the engine so its first frame
@@ -161,16 +163,16 @@ pub const Runtime = struct {
             state.margin_right = boot.margin_right;
             state.margin_bottom = boot.margin_bottom;
             state.margin_left = boot.margin_left;
-            state.output = -1;
+            state.output = null;
             state.accepts_input = if (boot.accepts_input) 1 else 0;
-            break :blk try conn.createLayer(.{
+            break :blk try globals.createLayer(.{
                 .state = state,
                 .output = null,
                 .namespace = boot.namespace.ptr,
                 .width = boot.width,
                 .height = boot.height,
             });
-        } else try conn.createWindow();
+        } else try globals.createWindow();
         errdefer if (boot_win) |win| win.destroy(allocator);
         try conn.waitReady(boot_win.?);
 
@@ -234,12 +236,13 @@ pub const Runtime = struct {
         self.app.ctx = .{
             .allocator = allocator,
             .loop = &self.loop,
+            .globals = globals,
             .conn = conn,
             .eng = eng,
         };
         self.app.frame_clock = try frame_clock.FrameClock.init(
             &self.app.ctx,
-            conn.frame_period_ns,
+            globals.frame_period_ns,
         );
         self.app.ctx_ready = true;
 
@@ -288,17 +291,17 @@ pub const Runtime = struct {
         );
         // Without this the engine has no display at all and falls back for the
         // refresh rate it derives its frame budget from.
-        if (conn.refresh_mhz != 0) {
+        if (globals.refresh_mhz != 0) {
             eng.notifyDisplayStartup(.{
-                .refresh_rate = @as(f64, @floatFromInt(conn.refresh_mhz)) / 1000.0,
-                .width = conn.display_width,
-                .height = conn.display_height,
+                .refresh_rate = @as(f64, @floatFromInt(globals.refresh_mhz)) / 1000.0,
+                .width = globals.display_width,
+                .height = globals.display_height,
                 .pixel_ratio = first_view.win.pixel_ratio,
             });
             std.debug.print("filo: display {}x{} at {d:.3} Hz\n", .{
-                conn.display_width,
-                conn.display_height,
-                @as(f64, @floatFromInt(conn.refresh_mhz)) / 1000.0,
+                globals.display_width,
+                globals.display_height,
+                @as(f64, @floatFromInt(globals.refresh_mhz)) / 1000.0,
             });
         }
 
@@ -352,6 +355,7 @@ pub const Runtime = struct {
         self.vk.deinit();
         self.loop.deinit();
         self.app.ctx.conn.deinit();
+        self.app.ctx.globals.deinit();
 
         const allocator = self.allocator;
         if (self.aot_lib) |value| allocator.free(value);

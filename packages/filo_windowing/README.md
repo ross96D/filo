@@ -135,13 +135,14 @@ runWidget(
 Sizes follow the protocol: a zero dimension is only valid when the surface is
 anchored to both opposite edges, in which case the compositor chooses it. A
 null `size` sizes the surface to its content by default (`sizedToContent`).
-`FiloLayerSurface.output` selects an output by registry index, or -1 to let the
-compositor choose. `FiloLayerSurface.acceptsInput` defaults to true; set it to
-false for a wallpaper or overlay that should let pointer input reach the
-desktop. The output and namespace are fixed at creation; the other properties
-can be updated through the controller (`setLayer`, `setAnchors`, `setMargins`,
-`setExclusiveZone`, `setKeyboardInteractivity`, `setAcceptsInput`, or
-`updateLayerSurface`).
+`FiloLayerSurface.output` selects an output by its stable id (the connector
+name, such as `DP-1`), or null to let the compositor choose. `owner.outputs`
+lists the currently connected outputs. `FiloLayerSurface.acceptsInput` defaults
+to true; set it to false for a wallpaper or overlay that should let pointer input
+reach the desktop. The output and namespace are fixed at creation; the other
+properties can be updated through the controller (`setLayer`, `setAnchors`,
+`setMargins`, `setExclusiveZone`, `setKeyboardInteractivity`, `setAcceptsInput`,
+or `updateLayerSurface`).
 
 Keyboard interactivity `onDemand` requires wlr-layer-shell version 4; older
 compositors report the update as an invalid argument. A compositor without
