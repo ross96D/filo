@@ -82,7 +82,16 @@ pub const Context = struct {
 
         self.pdev = try self.pickPhysicalDevice();
         self.queue_family = try self.findGraphicsQueueFamily();
-        self.device = try self.createDevice();
+        self.device = self.createDevice() catch |err| {
+            if (err == error.DeviceLost) {
+                std.debug.print(
+                    "filo: Vulkan device lost (VK_ERROR_DEVICE_LOST) while creating the logical device: {s}\n" ++
+                        "filo: the GPU driver was reset or removed, or the device is otherwise unusable.\n",
+                    .{@errorName(err)},
+                );
+            }
+            return err;
+        };
 
         self.vkd = vk.DeviceWrapper.load(self.device, self.vki.dispatch.vkGetDeviceProcAddr.?);
         self.queue = self.vkd.getDeviceQueue(self.device, self.queue_family, 0);

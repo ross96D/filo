@@ -315,6 +315,10 @@ pub const Runtime = struct {
     /// Run the embedder's event loop. This blocks until the loop stops, which
     /// can be caused by the framework asking to quit, by a `stop` request, or
     /// by the last view going away. `run` can only be called once.
+    ///
+    /// A lost Vulkan device is returned as `error.DeviceLost`. It cannot be
+    /// recovered in this process because the engine shares the device, so the
+    /// host should exit and let the app be restarted.
     pub fn run(self: *Runtime) !void {
         if (self.ran) return error.AlreadyRun;
         self.ran = true;

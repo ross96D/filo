@@ -198,6 +198,12 @@ pub const App = struct {
     display_probe: ev.PipePoll = .init(-1, .read),
     platform_probe: ev.PipePoll = .init(-1, .read),
     err: ?anyerror = null,
+    /// Set once a Vulkan call reports `VK_ERROR_DEVICE_LOST`. Written from the
+    /// engine's raster thread (present and backing-store callbacks) and read
+    /// by the loop, so it is atomic. The device is shared with the engine, so
+    /// it cannot be recreated in place; the loop stops and `run` returns
+    /// `error.DeviceLost` to the host.
+    device_lost: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// Whether any view has ever been registered. The loop stays alive with
     /// zero views until the first window is created; after that, zero views
     /// means the app is done.
@@ -791,6 +797,11 @@ pub const App = struct {
     /// The engine has finished rendering a view into backing-store images. Blit
     /// them onto that view's swapchain and present it.
     fn presentView(self: *App, info: *const c.FlutterPresentViewInfo) bool {
+        // Once the device is gone there is nothing left to present on: bail
+        // out without touching Vulkan again so a dead device does not turn
+        // into a failure per frame.
+        if (self.device_lost.load(.acquire)) return false;
+
         const view = self.views_by_id.get(info.view_id) orelse return true;
 
         // One layer per Flutter view, plus platform views if the app uses them.
@@ -862,7 +873,14 @@ pub const App = struct {
         }
 
         view.surface.presentLayers(width, height, layers[0..count]) catch |err| {
-            std.debug.print("filo: compositor present failed for view {}: {}\n", .{ info.view_id, err });
+            if (err == error.DeviceLost) {
+                var where_buf: [64]u8 = undefined;
+                const where = std.fmt.bufPrint(&where_buf, "presenting view {d}", .{info.view_id}) catch
+                    "presenting a view";
+                noteDeviceLost(self, where, err);
+            } else {
+                std.debug.print("filo: compositor present failed for view {}: {}\n", .{ info.view_id, err });
+            }
             return false;
         };
 
@@ -1606,6 +1624,7 @@ pub fn createBackingStore(
     user_data: ?*anyopaque,
 ) callconv(.c) bool {
     const app: *App = @ptrCast(@alignCast(user_data.?));
+    if (app.device_lost.load(.acquire)) return false;
 
     const size = config.*.size;
     const extent = vk.Extent2D{
@@ -1616,7 +1635,11 @@ pub fn createBackingStore(
     // BGRA is the format the Linux embedder uses elsewhere, and it is what the
     // swapchain prefers; the compositor blits between them when they differ.
     var store = vulkan.BackingStore.create(app.vk, extent, .b8g8r8a8_unorm) catch |err| {
-        std.debug.print("filo: could not create backing store: {}\n", .{err});
+        if (err == error.DeviceLost) {
+            noteDeviceLost(app, "creating a backing store", err);
+        } else {
+            std.debug.print("filo: could not create backing store: {}\n", .{err});
+        }
         return false;
     };
 
@@ -1955,6 +1978,23 @@ fn fail(self: *App, loop: *ev.Loop, err: anyerror) void {
     loop.stop();
 }
 
+/// Record a lost device and stop the loop. Called from the raster thread by
+/// the compositor callbacks, so the message is printed exactly once and the
+/// stop is posted to the main thread.
+fn noteDeviceLost(self: *App, where: []const u8, err: anyerror) void {
+    if (self.device_lost.swap(true, .acq_rel)) return;
+    std.debug.print(
+        "filo: Vulkan device lost (VK_ERROR_DEVICE_LOST) while {s}: {s}\n" ++
+            "filo: the GPU was reset, removed, or its driver crashed (or the device ran out of memory).\n" ++
+            "filo: every swapchain, backing store and engine resource on the device is now invalid;\n" ++
+            "filo: the engine shares this device, so the app cannot recover in place and must restart.\n",
+        .{ where, @errorName(err) },
+    );
+    // Before the runtime is fully built the loop is not running yet; there the
+    // lost device surfaces as an initialization error instead.
+    if (self.ctx_ready) requestStop(self);
+}
+
 /// Register the loop's two sources and run until the loop stops.
 pub fn runLoop(app: *App) !void {
     if (app.loop_sources_added) return error.AlreadyRunning;
@@ -1975,6 +2015,9 @@ pub fn runLoop(app: *App) !void {
 
     std.debug.print("filo: entering event loop\n", .{});
     try app.ctx.loop.run();
+    // A lost device takes precedence: it invalidates anything the loop might
+    // also have recorded, and it is the error the host has to act on.
+    if (app.device_lost.load(.acquire)) return error.DeviceLost;
     if (app.err) |err| return err;
 }
 
@@ -2004,4 +2047,14 @@ test "a layer dimension follows its anchors before content sizing" {
     // Otherwise a sane default keeps the initial commit valid.
     try testing.expectEqual(@as(u32, 800), layerDimension(0, false, false, 10, 800, 1920));
     try testing.expectEqual(@as(u32, 1), layerDimension(0, false, true, 0, 800, 1920));
+}
+
+test "a lost device is the only unrecoverable present error" {
+    const testing = std.testing;
+
+    try testing.expect(isDeviceLost(error.DeviceLost));
+    // These have dedicated recovery or logging paths and must stay non-fatal.
+    try testing.expect(!isDeviceLost(error.OutOfDateKHR));
+    try testing.expect(!isDeviceLost(error.NoSwapchain));
+    try testing.expect(!isDeviceLost(error.Unknown));
 }
