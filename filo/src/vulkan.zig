@@ -27,6 +27,75 @@ pub const Options = struct {
     trace: bool = false,
 };
 
+/// The one live context. Vulkan proc callbacks carry no user data, and the
+/// runtime permits only one live embedder per process, so a single pointer is
+/// enough for the wrappers below to reach the real entry points and the queue
+/// lock.
+var active_context: ?*Context = null;
+
+/// The engine resolves every Vulkan entry point through `resolveInstanceProc`
+/// rather than the loader, so these wrappers are where filo puts the engine's
+/// queue calls under the same lock as its own. `flutter_embedder.h` requires
+/// `vkQueueSubmit` and `vkQueueWaitIdle` to be swapped for variants that hold
+/// a mutex shared with the embedder; the engine renders on its raster thread
+/// and uploads textures from its IO thread's resource context, all on one
+/// queue.
+fn wrappedGetInstanceProcAddr(
+    instance: ?vk.Instance,
+    name: [*:0]const u8,
+) callconv(vk.vulkan_call_conv) vk.PfnVoidFunction {
+    const ctx = active_context orelse return null;
+    if (std.mem.eql(u8, std.mem.span(name), "vkGetDeviceProcAddr")) {
+        return @ptrCast(&wrappedGetDeviceProcAddr);
+    }
+    return ctx.vkb.dispatch.vkGetInstanceProcAddr.?(instance, name);
+}
+
+fn wrappedGetDeviceProcAddr(
+    device: vk.Device,
+    name: [*:0]const u8,
+) callconv(vk.vulkan_call_conv) vk.PfnVoidFunction {
+    const ctx = active_context orelse return null;
+    const proc_name = std.mem.span(name);
+    // Every host queue access the engine or Skia can make has to be listed
+    // here. Skia's Vulkan backend uses vkQueueSubmit, vkQueueWaitIdle and
+    // vkDeviceWaitIdle; a future switch to, say, vkQueueSubmit2 would need a
+    // wrapper too or it would bypass this lock.
+    if (std.mem.eql(u8, proc_name, "vkQueueSubmit")) return @ptrCast(&wrappedQueueSubmit);
+    if (std.mem.eql(u8, proc_name, "vkQueueWaitIdle")) return @ptrCast(&wrappedQueueWaitIdle);
+    if (std.mem.eql(u8, proc_name, "vkDeviceWaitIdle")) return @ptrCast(&wrappedDeviceWaitIdle);
+    return ctx.vki.dispatch.vkGetDeviceProcAddr.?(device, name);
+}
+
+fn wrappedQueueSubmit(
+    queue: vk.Queue,
+    submit_count: u32,
+    submits: ?[*]const vk.SubmitInfo,
+    fence: vk.Fence,
+) callconv(vk.vulkan_call_conv) vk.Result {
+    const ctx = active_context orelse return .error_initialization_failed;
+    ctx.queue_mutex.lockUncancelable(ctx.io);
+    defer ctx.queue_mutex.unlock(ctx.io);
+    const submit = ctx.vkd.dispatch.vkQueueSubmit orelse return .error_initialization_failed;
+    return submit(queue, submit_count, submits, fence);
+}
+
+fn wrappedQueueWaitIdle(queue: vk.Queue) callconv(vk.vulkan_call_conv) vk.Result {
+    const ctx = active_context orelse return .error_initialization_failed;
+    ctx.queue_mutex.lockUncancelable(ctx.io);
+    defer ctx.queue_mutex.unlock(ctx.io);
+    const wait_idle = ctx.vkd.dispatch.vkQueueWaitIdle orelse return .error_initialization_failed;
+    return wait_idle(queue);
+}
+
+fn wrappedDeviceWaitIdle(device: vk.Device) callconv(vk.vulkan_call_conv) vk.Result {
+    const ctx = active_context orelse return .error_initialization_failed;
+    ctx.queue_mutex.lockUncancelable(ctx.io);
+    defer ctx.queue_mutex.unlock(ctx.io);
+    const wait_idle = ctx.vkd.dispatch.vkDeviceWaitIdle orelse return .error_initialization_failed;
+    return wait_idle(device);
+}
+
 pub const Context = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -40,25 +109,30 @@ pub const Context = struct {
     vkd: vk.DeviceWrapper,
     queue: vk.Queue,
     queue_family: u32,
-    /// Serializes queue submissions/presents against surface teardown. Views
-    /// present on the engine's raster thread, while removing a view releases
-    /// its surface from the Wayland thread; `vkDeviceWaitIdle` must not run
-    /// while another thread is using the queue.
+    /// Serializes filo's own acquire/present/swapchain work against surface
+    /// teardown. Views present on the engine's raster thread, while removing a
+    /// view releases its surface from the Wayland thread. The engine's queue
+    /// calls are not covered by this lock; they use `queue_mutex`.
     render_mutex: std.Io.Mutex = .init,
+    /// The mutex the engine's wrapped `vkQueueSubmit`/`vkQueueWaitIdle` calls
+    /// take, and the one filo's own queue calls take. It is held only for the
+    /// duration of a queue call, not across acquire or fence waits, so engine
+    /// texture uploads on the IO thread keep running while a frame waits.
+    queue_mutex: std.Io.Mutex = .init,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io, options: Options) !Context {
+    pub fn init(self: *Context, allocator: std.mem.Allocator, io: std.Io, options: Options) !void {
         var lib = try std.DynLib.open("libvulkan.so.1");
         errdefer lib.close();
 
         const get_instance_proc_addr = lib.lookup(vk.PfnGetInstanceProcAddr, "vkGetInstanceProcAddr") orelse
             return error.NoVulkanLoader;
 
-        var self: Context = undefined;
         self.allocator = allocator;
         self.io = io;
         self.options = options;
         self.lib = lib;
         self.render_mutex = .init;
+        self.queue_mutex = .init;
         self.vkb = vk.BaseWrapper.load(get_instance_proc_addr);
 
         const layers = try self.enabledLayers();
@@ -95,14 +169,58 @@ pub const Context = struct {
 
         self.vkd = vk.DeviceWrapper.load(self.device, self.vki.dispatch.vkGetDeviceProcAddr.?);
         self.queue = self.vkd.getDeviceQueue(self.device, self.queue_family, 0);
-
-        return self;
+        // The engine's threads start after this returns and are joined before
+        // `deinit`, so they observe the pointer without further synchronization.
+        active_context = self;
     }
 
     pub fn deinit(self: *Context) void {
+        // The engine is shut down before the context is, so no wrapper can be
+        // in flight while this clears the pointer.
+        if (active_context == self) active_context = null;
         self.vkd.destroyDevice(self.device, null);
         self.vki.destroyInstance(self.instance, null);
         self.lib.close();
+    }
+
+    /// Resolve a Vulkan entry point for the engine. `flutter_embedder.h` wants
+    /// the queue operations swapped for threadsafe variants through this
+    /// callback, which in turn has to hand out a wrapped `vkGetDeviceProcAddr`
+    /// because the queue functions are device-level.
+    pub fn resolveInstanceProc(
+        self: *Context,
+        instance: ?vk.Instance,
+        name: [*:0]const u8,
+    ) vk.PfnVoidFunction {
+        const proc_name = std.mem.span(name);
+        if (std.mem.eql(u8, proc_name, "vkGetInstanceProcAddr")) {
+            return @ptrCast(&wrappedGetInstanceProcAddr);
+        }
+        if (std.mem.eql(u8, proc_name, "vkGetDeviceProcAddr")) {
+            return @ptrCast(&wrappedGetDeviceProcAddr);
+        }
+        return self.vkb.dispatch.vkGetInstanceProcAddr.?(instance, name);
+    }
+
+    /// The queue operations filo performs itself, under the same lock as the
+    /// engine's wrappers. Keeping the lock inside these helpers means the
+    /// critical section never spans command recording or fence/image waits.
+    fn queueSubmit(self: *Context, submits: []const vk.SubmitInfo, fence: vk.Fence) !void {
+        self.queue_mutex.lockUncancelable(self.io);
+        defer self.queue_mutex.unlock(self.io);
+        return self.vkd.queueSubmit(self.queue, submits, fence);
+    }
+
+    fn queueWaitIdle(self: *Context) !void {
+        self.queue_mutex.lockUncancelable(self.io);
+        defer self.queue_mutex.unlock(self.io);
+        return self.vkd.queueWaitIdle(self.queue);
+    }
+
+    fn queuePresent(self: *Context, info: *const vk.PresentInfoKHR) !vk.Result {
+        self.queue_mutex.lockUncancelable(self.io);
+        defer self.queue_mutex.unlock(self.io);
+        return self.vkd.queuePresentKHR(self.queue, info);
     }
 
     /// The layer names to enable. Asking for validation on a machine that does
@@ -491,8 +609,9 @@ pub const Surface = struct {
         // host-synced its own rendering before handing the last frame back, but
         // the present of that frame has not necessarily completed. Drain the
         // queue before tearing it down. This is once per resize rather than once
-        // per frame, and it is the queue, not the whole device.
-        try self.ctx.vkd.queueWaitIdle(self.ctx.queue);
+        // per frame, and it is the queue, not the whole device. `queueWaitIdle`
+        // takes the queue lock, so it cannot run alongside an engine submit.
+        try self.ctx.queueWaitIdle();
 
         // The old swapchain goes first: a driver rejects a second one for the
         // same surface (`VK_ERROR_NATIVE_WINDOW_IN_USE_KHR`), which is what
@@ -595,9 +714,11 @@ pub const Surface = struct {
         self.ctx.render_mutex.lockUncancelable(self.ctx.io);
         defer self.ctx.render_mutex.unlock(self.ctx.io);
 
-        // The one place a device-wide wait is the right tool: once, at teardown,
-        // with the engine already shut down.
-        self.ctx.vkd.deviceWaitIdle(self.ctx.device) catch {};
+        // There is one queue, shared with the engine, and this swapchain's
+        // presents ran on it: drain it before destroying anything the queue may
+        // still reference. `queueWaitIdle` holds the same lock as the engine's
+        // wrapped queue calls, so an upload cannot slip in during the wait.
+        self.ctx.queueWaitIdle() catch {};
         self.ctx.vkd.destroyFence(self.ctx.device, self.cmd_fence, null);
         self.ctx.vkd.destroyCommandPool(self.ctx.device, self.cmd_pool, null);
         if (self.swapchain) |swapchain| swapchain.destroy(self.ctx);
@@ -672,7 +793,7 @@ pub const Surface = struct {
             .p_image_indices = @ptrCast(&index),
         };
         const present_start = self.trace.now();
-        const presented = self.ctx.vkd.queuePresentKHR(self.ctx.queue, &present_info) catch |err| switch (err) {
+        const presented = self.ctx.queuePresent(&present_info) catch |err| switch (err) {
             // The frame was not shown. The image belongs to a swapchain that is
             // about to be rebuilt, so there is nothing left to present.
             error.OutOfDateKHR => {
@@ -861,7 +982,7 @@ pub const Surface = struct {
         try self.ctx.vkd.endCommandBuffer(cmd);
 
         const commands = [_]vk.CommandBuffer{cmd};
-        try self.ctx.vkd.queueSubmit(self.ctx.queue, &.{.{
+        try self.ctx.queueSubmit(&.{.{
             .command_buffer_count = 1,
             .p_command_buffers = &commands,
         }}, self.cmd_fence);

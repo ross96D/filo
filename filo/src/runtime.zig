@@ -181,7 +181,7 @@ pub const Runtime = struct {
         try self.loop.init(.{ .allocator = allocator });
         errdefer self.loop.deinit();
 
-        self.vk = try vulkan.Context.init(allocator, io, .{
+        try self.vk.init(allocator, io, .{
             .validation = config.vulkan_validation,
             .trace = config.trace,
         });

@@ -1702,7 +1702,12 @@ fn getInstanceProcAddr(
     const app: *App = @ptrCast(@alignCast(user_data.?));
     const vk_instance: vk.Instance = @ptrCast(instance);
     const name_z: [*:0]const u8 = @ptrCast(name);
-    const fnptr = app.vk.vkb.dispatch.vkGetInstanceProcAddr.?(vk_instance, name_z);
+    // The engine resolves everything, including `vkGetDeviceProcAddr`, through
+    // this callback. Going through the context lets it hand back wrappers that
+    // put the engine's queue calls under the embedder's queue lock; a plain
+    // loader lookup would hand the engine unlocked `vkQueueSubmit` and
+    // `vkQueueWaitIdle`.
+    const fnptr = app.vk.resolveInstanceProc(vk_instance, name_z);
     const p = fnptr orelse return null;
     return @ptrCast(@constCast(p));
 }
