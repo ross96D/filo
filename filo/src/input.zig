@@ -100,6 +100,13 @@ pub const Input = struct {
         return if (ratio > 0) ratio else 1.0;
     }
 
+    /// Flutter's pointer converter treats a pointer as down when *any* button
+    /// is held, not only the primary button. Phase selection has to use the
+    /// same definition or the converter aborts on the resulting hover event.
+    fn movePhase(self: *const Input) c_int {
+        return if (self.buttons != 0) c.kMove else c.kHover;
+    }
+
     fn viewForSurface(self: *Input, surface: ?*wl.Surface) ?*app_mod.View {
         const s = surface orelse return null;
         const resolve = self.resolve_fn orelse return null;
@@ -196,18 +203,26 @@ pub const Input = struct {
         if (self.viewForSurface(surface)) |view| self.pointer_view = view.id;
         self.mouse_x = x;
         self.mouse_y = y;
+        // An added pointer starts up. If a button is still physically held its
+        // press belonged to the surface being left; Wayland will not deliver
+        // that release here, so carrying the mask over would desynchronize the
+        // engine's per-device button state.
+        self.buttons = 0;
         self.sendPointer(c.kAdd, 0, 0, 0, c.kFlutterPointerSignalKindNone);
     }
 
     pub fn pointerLeave(self: *Input) void {
         self.sendPointer(c.kRemove, 0, 0, 0, c.kFlutterPointerSignalKindNone);
         self.pointer_surface = null;
+        // kRemove cancels a down pointer in the engine. Drop the local mask so
+        // a later enter starts from the same up state.
+        self.buttons = 0;
     }
 
     pub fn pointerMotion(self: *Input, x: f64, y: f64, time_ms: u32) void {
         self.mouse_x = x;
         self.mouse_y = y;
-        const phase: c_int = if (self.buttons & c.kFlutterPointerButtonMousePrimary != 0) c.kMove else c.kHover;
+        const phase = self.movePhase();
         self.sendPointer(phase, time_ms, 0, 0, c.kFlutterPointerSignalKindNone);
     }
 
@@ -234,7 +249,7 @@ pub const Input = struct {
     pub fn pointerAxis(self: *Input, vertical: bool, value: f64, time_ms: u32) void {
         const dx = if (vertical) 0.0 else value;
         const dy = if (vertical) value else 0.0;
-        const phase: c_int = if (self.buttons & c.kFlutterPointerButtonMousePrimary != 0) c.kMove else c.kHover;
+        const phase = self.movePhase();
         self.sendPointer(phase, time_ms, dx, dy, c.kFlutterPointerSignalKindScroll);
     }
 
@@ -266,3 +281,179 @@ pub const Input = struct {
         self.eng.sendPointerEvent(&event);
     }
 };
+
+const TestHarness = struct {
+    captured: std.ArrayListUnmanaged(c.FlutterPointerEvent) = .empty,
+    eng: engine.Engine = undefined,
+    input: Input = undefined,
+
+    fn init(self: *TestHarness) void {
+        self.eng = undefined;
+        self.eng.handle = @ptrCast(&self.captured);
+        self.eng.procs = std.mem.zeroes(c.FlutterEngineProcTable);
+        self.eng.procs.SendPointerEvent = capturePointerEvent;
+        self.input = .{
+            .eng = &self.eng,
+            .text_input = undefined,
+            .xkb_ctx = null,
+            .keymap = null,
+            .state = null,
+            .mouse_x = 0,
+            .mouse_y = 0,
+            .buttons = 0,
+            .device = 0,
+            .pointer_view = 0,
+            .focused_view = null,
+        };
+    }
+
+    fn deinit(self: *TestHarness) void {
+        self.captured.deinit(std.testing.allocator);
+    }
+};
+
+fn capturePointerEvent(
+    handle: c.FlutterEngine,
+    events: [*c]const c.FlutterPointerEvent,
+    count: usize,
+) callconv(.c) c.FlutterEngineResult {
+    const captured: *std.ArrayListUnmanaged(c.FlutterPointerEvent) =
+        @ptrCast(@alignCast(handle.?));
+    for (events[0..count]) |event| {
+        captured.append(std.testing.allocator, event) catch unreachable;
+    }
+    return c.kSuccess;
+}
+
+const ProtocolState = struct {
+    added: bool = false,
+    down: bool = false,
+};
+
+/// Check the same invariants the engine's PointerDataPacketConverter enforces.
+fn expectProtocolEvent(state: *ProtocolState, event: c.FlutterPointerEvent) !void {
+    const phase: c_int = @intCast(event.phase);
+    if (phase == c.kAdd) {
+        if (state.added) {
+            // The converter synthesizes cancel+remove before accepting an add
+            // for a pointer that is still registered.
+            state.down = false;
+        }
+        state.added = true;
+        try std.testing.expectEqual(@as(i64, 0), event.buttons);
+    } else if (phase == c.kRemove) {
+        try std.testing.expect(state.added);
+        state.added = false;
+        state.down = false;
+    } else if (phase == c.kDown) {
+        try std.testing.expect(state.added);
+        try std.testing.expect(!state.down);
+        try std.testing.expect(event.buttons != 0);
+        state.down = true;
+    } else if (phase == c.kMove) {
+        try std.testing.expect(state.added);
+        try std.testing.expect(state.down);
+        try std.testing.expect(event.buttons != 0);
+    } else if (phase == c.kUp) {
+        try std.testing.expect(state.added);
+        try std.testing.expect(state.down);
+        try std.testing.expectEqual(@as(i64, 0), event.buttons);
+        state.down = false;
+    } else if (phase == c.kHover) {
+        try std.testing.expect(state.added);
+        try std.testing.expect(!state.down);
+        try std.testing.expectEqual(@as(i64, 0), event.buttons);
+    } else {
+        return error.UnexpectedPointerPhase;
+    }
+}
+
+fn expectPhases(harness: *TestHarness, expected: []const c_int) !void {
+    try std.testing.expectEqual(expected.len, harness.captured.items.len);
+    var state = ProtocolState{};
+    for (harness.captured.items, expected) |event, phase| {
+        try expectProtocolEvent(&state, event);
+        try std.testing.expectEqual(phase, @as(c_int, @intCast(event.phase)));
+    }
+}
+
+test "drag with a non-primary button emits move, not hover" {
+    var harness = TestHarness{};
+    defer harness.deinit();
+    harness.init();
+
+    harness.input.pointerEnter(null, 10, 10);
+    harness.input.pointerButton(0x111, true, 1); // BTN_RIGHT
+    harness.input.pointerMotion(11, 10, 2);
+    harness.input.pointerAxis(true, 1.0, 3);
+    harness.input.pointerButton(0x111, false, 4);
+
+    try expectPhases(&harness, &[_]c_int{
+        c.kAdd,
+        c.kDown,
+        c.kMove,
+        c.kMove,
+        c.kUp,
+    });
+}
+
+test "button transitions use move between down and up" {
+    var harness = TestHarness{};
+    defer harness.deinit();
+    harness.init();
+
+    harness.input.pointerEnter(null, 0, 0);
+    harness.input.pointerButton(0x110, true, 1); // BTN_LEFT
+    harness.input.pointerButton(0x111, true, 2); // BTN_RIGHT
+    harness.input.pointerButton(0x110, false, 3);
+    harness.input.pointerButton(0x111, false, 4);
+
+    try expectPhases(&harness, &[_]c_int{
+        c.kAdd,
+        c.kDown,
+        c.kMove,
+        c.kMove,
+        c.kUp,
+    });
+}
+
+test "leave and re-enter while a button is held starts from up" {
+    var harness = TestHarness{};
+    defer harness.deinit();
+    harness.init();
+
+    harness.input.pointerEnter(null, 0, 0);
+    harness.input.pointerButton(0x110, true, 1);
+    harness.input.pointerLeave();
+    harness.input.pointerEnter(null, 5, 5);
+    harness.input.pointerMotion(6, 6, 2);
+    harness.input.pointerButton(0x110, false, 3); // release from the old surface
+    harness.input.pointerButton(0x111, true, 4); // fresh press in the new view
+
+    try expectPhases(&harness, &[_]c_int{
+        c.kAdd,
+        c.kDown,
+        c.kRemove,
+        c.kAdd,
+        c.kHover,
+        c.kDown,
+    });
+}
+
+test "enter without leave resets a held button" {
+    var harness = TestHarness{};
+    defer harness.deinit();
+    harness.init();
+
+    harness.input.pointerEnter(null, 0, 0);
+    harness.input.pointerButton(0x110, true, 1);
+    harness.input.pointerEnter(null, 2, 2);
+    harness.input.pointerMotion(3, 3, 2);
+
+    try expectPhases(&harness, &[_]c_int{
+        c.kAdd,
+        c.kDown,
+        c.kAdd,
+        c.kHover,
+    });
+}

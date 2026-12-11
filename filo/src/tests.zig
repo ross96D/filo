@@ -7,6 +7,7 @@
 test {
     _ = @import("app.zig");
     _ = @import("engine.zig");
+    _ = @import("input.zig");
     _ = @import("lib.zig");
     _ = @import("runtime.zig");
     _ = @import("scale.zig");
