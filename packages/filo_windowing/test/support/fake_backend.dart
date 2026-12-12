@@ -12,6 +12,8 @@ import 'package:flutter/src/widgets/_window_positioner.dart';
 class FakeBackend implements FiloWindowingBackend {
   final List<FiloWindowRequest> requests = <FiloWindowRequest>[];
   final List<String> calls = <String>[];
+  final List<FiloLayerSurfaceUpdate> layerSurfaceUpdates =
+      <FiloLayerSurfaceUpdate>[];
   final Map<int, FiloWindowObserver> observers = <int, FiloWindowObserver>{};
 
   /// Whether [isBackgroundEffectAvailable] reports support.
@@ -100,8 +102,10 @@ class FakeBackend implements FiloWindowingBackend {
   }) => calls.add('updatePosition:$viewId');
 
   @override
-  void updateLayerSurface(int viewId, FiloLayerSurface surface) =>
-      calls.add('updateLayerSurface:$viewId:${surface.layer.name}');
+  void updateLayerSurface(int viewId, FiloLayerSurfaceUpdate update) {
+    calls.add('updateLayerSurface:$viewId');
+    layerSurfaceUpdates.add(update);
+  }
 
   @override
   void setBackgroundEffect(

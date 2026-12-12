@@ -1202,7 +1202,7 @@ pub const App = struct {
     fn bridgeUpdateLayerSurface(
         ctx: ?*anyopaque,
         view_id: i64,
-        layer: *const windowing.LayerSurface,
+        update: *const windowing.LayerSurfaceUpdate,
     ) windowing.Status {
         const app: *App = @ptrCast(@alignCast(ctx.?));
         const view = app.viewForId(view_id) orelse return .unknown_view;
@@ -1210,16 +1210,26 @@ pub const App = struct {
             .layer => {},
             .toplevel, .popup => return .unsupported,
         }
-        // The input region is a wl_surface request, not layer-shell state.
-        app.ctx.globals.setSurfaceInputRegion(view.win.surface, layer.accepts_input != 0) catch
-            return .backend_failed;
-        view.win.applyLayerSurface(layer.*) catch |err| return switch (err) {
+
+        // Validate and queue the layer-shell requests first. The actual commit
+        // happens after the optional input-region update so both land in the
+        // same surface commit.
+        view.win.applyLayerSurfaceUpdate(update.*) catch |err| return switch (err) {
             error.InvalidLayer,
             error.InvalidSize,
             error.InvalidKeyboardInteractivity,
             error.UnsupportedKeyboardInteractivity,
             => .invalid_argument,
         };
+
+        // The input region is a wl_surface request, not layer-shell state, and
+        // it is only touched when the client explicitly asks for it.
+        if (update.fields & windowing.LayerSurfaceField.accepts_input != 0) {
+            app.ctx.globals.setSurfaceInputRegion(view.win.surface, update.accepts_input != 0) catch
+                return .backend_failed;
+        }
+
+        if (update.fields != 0) view.win.commit();
         return .ok;
     }
 

@@ -393,7 +393,6 @@ void main() {
       delegate: _RegularDelegate(),
       layerSurface: const FiloLayerSurface(),
     );
-    final id = backend.lastViewId!;
 
     controller.setAnchors(FiloLayerAnchors.bottom);
     controller.setExclusiveZone(-1);
@@ -402,9 +401,7 @@ void main() {
       FiloLayerKeyboardInteractivity.exclusive,
     );
     controller.setAcceptsInput(false);
-    controller.setLayer(FiloLayer.bottom);
 
-    expect(controller.layerSurface.layer, FiloLayer.bottom);
     expect(controller.layerSurface.anchors.value, 2);
     expect(controller.layerSurface.exclusiveZone, -1);
     expect(controller.layerSurface.margin.bottom, 6);
@@ -413,15 +410,24 @@ void main() {
       FiloLayerKeyboardInteractivity.exclusive,
     );
     expect(controller.layerSurface.acceptsInput, isFalse);
-    expect(backend.calls, contains('updateLayerSurface:$id:bottom'));
+
+    expect(backend.layerSurfaceUpdates, hasLength(5));
+    expect(backend.layerSurfaceUpdates[0].anchors?.value, 2);
+    expect(backend.layerSurfaceUpdates[1].exclusiveZone, -1);
+    expect(backend.layerSurfaceUpdates[2].margin?.bottom, 6);
     expect(
-      backend.calls.where((call) => call == 'updateLayerSurface:$id:bottom'),
-      hasLength(1),
+      backend.layerSurfaceUpdates[3].keyboardInteractivity,
+      FiloLayerKeyboardInteractivity.exclusive,
     );
-    expect(
-      backend.calls.where((call) => call == 'updateLayerSurface:$id:top'),
-      hasLength(5),
-    );
+    expect(backend.layerSurfaceUpdates[3].acceptsInput, isNull);
+    expect(backend.layerSurfaceUpdates[4].acceptsInput, isFalse);
+    expect(backend.layerSurfaceUpdates[4].layer, isNull);
+
+    controller.setLayer(FiloLayer.bottom);
+    expect(controller.layerSurface.layer, FiloLayer.bottom);
+    expect(backend.layerSurfaceUpdates, hasLength(6));
+    expect(backend.layerSurfaceUpdates[5].layer, FiloLayer.bottom);
+    expect(backend.layerSurfaceUpdates[5].acceptsInput, isNull);
   });
 
   test('a dialog is a parented toplevel', () {

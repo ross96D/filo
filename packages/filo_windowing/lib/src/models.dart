@@ -309,6 +309,56 @@ class FiloLayerSurface {
       acceptsInput: acceptsInput ?? this.acceptsInput,
     );
   }
+
+  /// Returns this state with every non-null field of [update] applied.
+  FiloLayerSurface merge(FiloLayerSurfaceUpdate update) {
+    return FiloLayerSurface(
+      layer: update.layer ?? layer,
+      anchors: update.anchors ?? anchors,
+      exclusiveZone: update.exclusiveZone ?? exclusiveZone,
+      keyboardInteractivity:
+          update.keyboardInteractivity ?? keyboardInteractivity,
+      margin: update.margin ?? margin,
+      output: output,
+      namespace: namespace,
+      acceptsInput: update.acceptsInput ?? acceptsInput,
+    );
+  }
+}
+
+/// A partial update to the wlr-layer-shell properties of a layer window.
+///
+/// Only non-null fields are sent to the compositor. In particular, an update
+/// that does not mention [acceptsInput] leaves the surface input region
+/// untouched, so clients that manage their own input region are not affected
+/// by unrelated changes such as keyboard interactivity.
+class FiloLayerSurfaceUpdate {
+  const FiloLayerSurfaceUpdate({
+    this.layer,
+    this.anchors,
+    this.exclusiveZone,
+    this.keyboardInteractivity,
+    this.margin,
+    this.acceptsInput,
+  });
+
+  /// New layer, or null to leave it unchanged.
+  final FiloLayer? layer;
+
+  /// New anchor mask, or null to leave it unchanged.
+  final FiloLayerAnchors? anchors;
+
+  /// New exclusive zone, or null to leave it unchanged.
+  final int? exclusiveZone;
+
+  /// New keyboard interactivity, or null to leave it unchanged.
+  final FiloLayerKeyboardInteractivity? keyboardInteractivity;
+
+  /// New margins, or null to leave them unchanged.
+  final FiloInsets? margin;
+
+  /// New input policy, or null to leave the surface input region untouched.
+  final bool? acceptsInput;
 }
 
 enum FiloPositionerAnchor {

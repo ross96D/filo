@@ -353,39 +353,42 @@ class FiloLayerWindowController extends RegularWindowController
   @override
   void setFullscreen(bool fullscreen, {Display? display}) {}
 
-  /// Apply a complete new layer-surface state.
-  void updateLayerSurface(FiloLayerSurface surface) {
+  /// Apply a partial change to the layer-surface state.
+  ///
+  /// Only the fields set on [update] are sent to the compositor and merged
+  /// into [layerSurface].
+  void updateLayerSurface(FiloLayerSurfaceUpdate update) {
     if (isDestroyed) return;
-    backend.updateLayerSurface(viewId, surface);
-    _layerSurface = surface;
+    backend.updateLayerSurface(viewId, update);
+    _layerSurface = _layerSurface.merge(update);
   }
 
   void setLayer(FiloLayer layer) {
-    updateLayerSurface(_layerSurface.copyWith(layer: layer));
+    updateLayerSurface(FiloLayerSurfaceUpdate(layer: layer));
   }
 
   void setAnchors(FiloLayerAnchors anchors) {
-    updateLayerSurface(_layerSurface.copyWith(anchors: anchors));
+    updateLayerSurface(FiloLayerSurfaceUpdate(anchors: anchors));
   }
 
   void setExclusiveZone(int zone) {
-    updateLayerSurface(_layerSurface.copyWith(exclusiveZone: zone));
+    updateLayerSurface(FiloLayerSurfaceUpdate(exclusiveZone: zone));
   }
 
   void setMargins(FiloInsets margin) {
-    updateLayerSurface(_layerSurface.copyWith(margin: margin));
+    updateLayerSurface(FiloLayerSurfaceUpdate(margin: margin));
   }
 
   /// Make the surface click-through (false) or interactive (true).
   void setAcceptsInput(bool acceptsInput) {
-    updateLayerSurface(_layerSurface.copyWith(acceptsInput: acceptsInput));
+    updateLayerSurface(FiloLayerSurfaceUpdate(acceptsInput: acceptsInput));
   }
 
   void setKeyboardInteractivity(
     FiloLayerKeyboardInteractivity keyboardInteractivity,
   ) {
     updateLayerSurface(
-      _layerSurface.copyWith(keyboardInteractivity: keyboardInteractivity),
+      FiloLayerSurfaceUpdate(keyboardInteractivity: keyboardInteractivity),
     );
   }
 }

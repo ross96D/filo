@@ -84,9 +84,11 @@ abstract interface class FiloWindowingBackend {
     WindowPositioner? positioner,
   });
 
-  /// Change the wlr-layer-shell properties of a layer window. The output and
-  /// namespace are fixed at creation and ignored here.
-  void updateLayerSurface(int viewId, FiloLayerSurface surface);
+  /// Apply a partial change to the wlr-layer-shell properties of a layer
+  /// window. Fields left null in [update] are not touched.
+  ///
+  /// The output and namespace are fixed at creation and cannot be updated.
+  void updateLayerSurface(int viewId, FiloLayerSurfaceUpdate update);
 
   /// Apply a background effect behind [viewId]'s surface.
   ///

@@ -95,6 +95,49 @@ final class _LayerSurface extends Struct {
   external int acceptsInput;
 }
 
+final class _LayerSurfaceUpdate extends Struct {
+  @Uint32()
+  external int fields;
+
+  @Int32()
+  external int layer;
+
+  @Uint32()
+  external int anchor;
+
+  @Int32()
+  external int exclusiveZone;
+
+  @Int32()
+  external int keyboardInteractivity;
+
+  @Int32()
+  external int marginTop;
+
+  @Int32()
+  external int marginRight;
+
+  @Int32()
+  external int marginBottom;
+
+  @Int32()
+  external int marginLeft;
+
+  @Uint8()
+  external int acceptsInput;
+}
+
+/// Bits in [_LayerSurfaceUpdate.fields]. Keep in sync with
+/// `windowing.LayerSurfaceField` in the native embedder.
+abstract final class _LayerSurfaceField {
+  static const layer = 1 << 0;
+  static const anchors = 1 << 1;
+  static const exclusiveZone = 1 << 2;
+  static const keyboardInteractivity = 1 << 3;
+  static const margin = 1 << 4;
+  static const acceptsInput = 1 << 5;
+}
+
 final class _OutputInfo extends Struct {
   external Pointer<Utf8> id;
   external Pointer<Utf8> description;
@@ -238,10 +281,13 @@ external int _updatePosition(
   Pointer<_Positioner> positioner,
 );
 
-@Native<Int32 Function(Int64, Pointer<_LayerSurface>)>(
+@Native<Int32 Function(Int64, Pointer<_LayerSurfaceUpdate>)>(
   symbol: 'filo_window_update_layer_surface',
 )
-external int _updateLayerSurface(int viewId, Pointer<_LayerSurface> layer);
+external int _updateLayerSurface(
+  int viewId,
+  Pointer<_LayerSurfaceUpdate> update,
+);
 
 @Native<Int32 Function(Int64, Int32, Pointer<_Rect>)>(
   symbol: 'filo_window_set_background_effect',
@@ -488,15 +534,12 @@ class FiloNativeBackend implements FiloWindowingBackend {
   }
 
   @override
-  void updateLayerSurface(int viewId, FiloLayerSurface surface) {
-    final ptr = calloc<_LayerSurface>();
-    final namespacePtr = surface.namespace.toNativeUtf8();
+  void updateLayerSurface(int viewId, FiloLayerSurfaceUpdate update) {
+    final ptr = calloc<_LayerSurfaceUpdate>();
     try {
-      // Output is creation-only and ignored by the update path.
-      _writeLayerSurface(ptr.ref, surface, namespacePtr, nullptr);
+      _writeLayerSurfaceUpdate(ptr.ref, update);
       _check(_updateLayerSurface(viewId, ptr), 'updateLayerSurface');
     } finally {
-      malloc.free(namespacePtr);
       calloc.free(ptr);
     }
   }
@@ -684,6 +727,50 @@ void _writeLayerSurface(
   out.output = output;
   out.namespace = namespace;
   out.acceptsInput = layer.acceptsInput ? 1 : 0;
+}
+
+void _writeLayerSurfaceUpdate(
+  _LayerSurfaceUpdate out,
+  FiloLayerSurfaceUpdate update,
+) {
+  out.fields = 0;
+  out.layer = 0;
+  out.anchor = 0;
+  out.exclusiveZone = 0;
+  out.keyboardInteractivity = 0;
+  out.marginTop = 0;
+  out.marginRight = 0;
+  out.marginBottom = 0;
+  out.marginLeft = 0;
+  out.acceptsInput = 0;
+
+  if (update.layer case final value?) {
+    out.fields |= _LayerSurfaceField.layer;
+    out.layer = value.value;
+  }
+  if (update.anchors case final value?) {
+    out.fields |= _LayerSurfaceField.anchors;
+    out.anchor = value.value;
+  }
+  if (update.exclusiveZone case final value?) {
+    out.fields |= _LayerSurfaceField.exclusiveZone;
+    out.exclusiveZone = value;
+  }
+  if (update.keyboardInteractivity case final value?) {
+    out.fields |= _LayerSurfaceField.keyboardInteractivity;
+    out.keyboardInteractivity = value.value;
+  }
+  if (update.margin case final value?) {
+    out.fields |= _LayerSurfaceField.margin;
+    out.marginTop = value.top;
+    out.marginRight = value.right;
+    out.marginBottom = value.bottom;
+    out.marginLeft = value.left;
+  }
+  if (update.acceptsInput case final value?) {
+    out.fields |= _LayerSurfaceField.acceptsInput;
+    out.acceptsInput = value ? 1 : 0;
+  }
 }
 
 FiloPositioner _defaultPositioner(Size? size) {

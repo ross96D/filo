@@ -76,6 +76,47 @@ pub const LayerSurface = extern struct {
     accepts_input: u8,
 };
 
+/// Bits in `LayerSurfaceUpdate.fields`. Keep in sync with the Dart package.
+pub const LayerSurfaceField = struct {
+    pub const layer: u32 = 1 << 0;
+    pub const anchor: u32 = 1 << 1;
+    pub const exclusive_zone: u32 = 1 << 2;
+    pub const keyboard_interactivity: u32 = 1 << 3;
+    pub const margin: u32 = 1 << 4;
+    pub const accepts_input: u32 = 1 << 5;
+
+    pub const all: u32 = layer | anchor | exclusive_zone |
+        keyboard_interactivity | margin | accepts_input;
+};
+
+/// A partial update to a layer window's state.
+///
+/// Only the fields selected by [fields] are read and applied. In particular,
+/// the surface input region is only touched when `accepts_input` is selected,
+/// so clients that install their own input region can update unrelated
+/// properties without clearing it.
+pub const LayerSurfaceUpdate = extern struct {
+    /// Bitmask of [LayerSurfaceField] values.
+    fields: u32,
+    /// `Layer` value. Read when the `layer` bit is set.
+    layer: i32,
+    /// `LayerAnchor` bitmask. Read when the `anchor` bit is set.
+    anchor: u32,
+    /// Read when the `exclusive_zone` bit is set.
+    exclusive_zone: i32,
+    /// `LayerKeyboardInteractivity` value. Read when the
+    /// `keyboard_interactivity` bit is set.
+    keyboard_interactivity: i32,
+    /// Read when the `margin` bit is set.
+    margin_top: i32,
+    margin_right: i32,
+    margin_bottom: i32,
+    margin_left: i32,
+    /// Whether the surface receives pointer/touch input. Read when the
+    /// `accepts_input` bit is set.
+    accepts_input: u8,
+};
+
 /// One compositor output, as reported to Dart. All strings are NUL-terminated
 /// and valid only for the duration of the `filo_outputs` call.
 pub const OutputInfo = extern struct {
@@ -254,7 +295,7 @@ pub const Host = struct {
         set_fullscreen: *const fn (ctx: ?*anyopaque, view_id: i64, fullscreen: bool) Status,
         set_parent: *const fn (ctx: ?*anyopaque, view_id: i64, parent_view_id: i64) Status,
         update_position: *const fn (ctx: ?*anyopaque, view_id: i64, anchor: ?*const Rect, positioner: ?*const Positioner) Status,
-        update_layer_surface: *const fn (ctx: ?*anyopaque, view_id: i64, layer: *const LayerSurface) Status,
+        update_layer_surface: *const fn (ctx: ?*anyopaque, view_id: i64, update: *const LayerSurfaceUpdate) Status,
         set_background_effect: *const fn (ctx: ?*anyopaque, view_id: i64, effect: BackgroundEffect, region: *const Rect) Status,
         remove_background_effect: *const fn (ctx: ?*anyopaque, view_id: i64) Status,
         background_effect_available: *const fn (ctx: ?*anyopaque) bool,
@@ -323,9 +364,9 @@ pub const Host = struct {
     pub fn updateLayerSurface(
         self: Host,
         view_id: i64,
-        layer: *const LayerSurface,
+        update: *const LayerSurfaceUpdate,
     ) Status {
-        return self.vtable.update_layer_surface(self.ctx, view_id, layer);
+        return self.vtable.update_layer_surface(self.ctx, view_id, update);
     }
 
     pub fn setBackgroundEffect(
@@ -476,9 +517,12 @@ pub export fn filo_window_update_position(
 
 pub export fn filo_window_update_layer_surface(
     view_id: i64,
-    layer: ?*const LayerSurface,
+    update: ?*const LayerSurfaceUpdate,
 ) i32 {
-    const value = layer orelse return @backingInt(Status.invalid_argument);
+    const value = update orelse return @backingInt(Status.invalid_argument);
+    if (value.fields & ~LayerSurfaceField.all != 0) {
+        return @backingInt(Status.invalid_argument);
+    }
     return @backingInt(host.updateLayerSurface(view_id, value));
 }
 
@@ -550,6 +594,17 @@ test "the wire structs use C layout" {
     try std.testing.expectEqual(@as(usize, 48), @offsetOf(LayerSurface, "accepts_input"));
     try std.testing.expectEqual(@as(usize, 56), @sizeOf(LayerSurface));
 
+    // Dart mirrors this struct field for field in `_LayerSurfaceUpdate`.
+    try std.testing.expectEqual(@as(usize, 0), @offsetOf(LayerSurfaceUpdate, "fields"));
+    try std.testing.expectEqual(@as(usize, 4), @offsetOf(LayerSurfaceUpdate, "layer"));
+    try std.testing.expectEqual(@as(usize, 8), @offsetOf(LayerSurfaceUpdate, "anchor"));
+    try std.testing.expectEqual(@as(usize, 12), @offsetOf(LayerSurfaceUpdate, "exclusive_zone"));
+    try std.testing.expectEqual(@as(usize, 16), @offsetOf(LayerSurfaceUpdate, "keyboard_interactivity"));
+    try std.testing.expectEqual(@as(usize, 20), @offsetOf(LayerSurfaceUpdate, "margin_top"));
+    try std.testing.expectEqual(@as(usize, 32), @offsetOf(LayerSurfaceUpdate, "margin_left"));
+    try std.testing.expectEqual(@as(usize, 36), @offsetOf(LayerSurfaceUpdate, "accepts_input"));
+    try std.testing.expectEqual(@as(usize, 40), @sizeOf(LayerSurfaceUpdate));
+
     // Dart mirrors this struct field for field in `_OutputInfo`.
     try std.testing.expectEqual(@as(usize, 0), @offsetOf(OutputInfo, "id"));
     try std.testing.expectEqual(
@@ -601,8 +656,11 @@ fn testUpdatePosition(_: ?*anyopaque, _: i64, _: ?*const Rect, _: ?*const Positi
     return .unsupported;
 }
 
-fn testUpdateLayerSurface(_: ?*anyopaque, _: i64, _: *const LayerSurface) Status {
-    return .unsupported;
+var test_layer_update: LayerSurfaceUpdate = std.mem.zeroes(LayerSurfaceUpdate);
+
+fn testUpdateLayerSurface(_: ?*anyopaque, _: i64, update: *const LayerSurfaceUpdate) Status {
+    test_layer_update = update.*;
+    return .ok;
 }
 
 fn testSetBackgroundEffect(_: ?*anyopaque, _: i64, _: BackgroundEffect, _: *const Rect) Status {
@@ -680,6 +738,26 @@ test "the exported entry points forward to the host" {
 
     try std.testing.expectEqual(@as(i32, 0), filo_window_destroy(7));
     try std.testing.expectEqual(@as(i64, 7), test_seen);
+
+    // Layer-surface updates only carry the fields the caller selected.
+    var update = std.mem.zeroes(LayerSurfaceUpdate);
+    update.fields = LayerSurfaceField.keyboard_interactivity;
+    update.keyboard_interactivity = @backingInt(LayerKeyboardInteractivity.exclusive);
+    try std.testing.expectEqual(@as(i32, 0), filo_window_update_layer_surface(7, &update));
+    try std.testing.expectEqual(LayerSurfaceField.keyboard_interactivity, test_layer_update.fields);
+    try std.testing.expectEqual(
+        @backingInt(LayerKeyboardInteractivity.exclusive),
+        test_layer_update.keyboard_interactivity,
+    );
+    update.fields = 1 << 31;
+    try std.testing.expectEqual(
+        @as(i32, @backingInt(Status.invalid_argument)),
+        filo_window_update_layer_surface(7, &update),
+    );
+    try std.testing.expectEqual(
+        @as(i32, @backingInt(Status.invalid_argument)),
+        filo_window_update_layer_surface(7, null),
+    );
 
     var region = Rect{ .x = 0, .y = 0, .width = 10, .height = 10 };
     try std.testing.expectEqual(

@@ -255,6 +255,80 @@ pub const Window = struct {
         self.commit();
     }
 
+    /// Queue a partial layer-surface update. Only fields selected by
+    /// [windowing.LayerSurfaceField] are written; the caller commits once the
+    /// rest of the surface state is ready.
+    pub fn applyLayerSurfaceUpdate(
+        self: *Window,
+        update: windowing.LayerSurfaceUpdate,
+    ) !void {
+        std.debug.assert(self.role == .layer);
+        const layer = &self.role.layer;
+        const fields = update.fields;
+        if (fields == 0) return;
+
+        // Validate every requested value before queueing anything, so an
+        // invalid update does not leave a half-applied surface state.
+        var new_layer: ?zwlr.LayerShellV1.Layer = null;
+        if (fields & windowing.LayerSurfaceField.layer != 0) {
+            new_layer = layerFromInt(update.layer) orelse return error.InvalidLayer;
+        }
+        if (fields & windowing.LayerSurfaceField.anchor != 0 and
+            !layerSizeValid(update.anchor, self.width, self.height))
+        {
+            return error.InvalidSize;
+        }
+        var new_interactivity: ?zwlr.LayerSurfaceV1.KeyboardInteractivity = null;
+        if (fields & windowing.LayerSurfaceField.keyboard_interactivity != 0) {
+            const interactivity = keyboardInteractivityFromInt(update.keyboard_interactivity) orelse
+                return error.InvalidKeyboardInteractivity;
+            // `on_demand` was added in version 4.
+            if (interactivity == .on_demand and layer.layer_surface.getVersion() < 4) {
+                return error.UnsupportedKeyboardInteractivity;
+            }
+            new_interactivity = interactivity;
+        }
+
+        if (new_layer) |value| {
+            // `get_layer_surface` already assigned the layer at creation. The
+            // request only exists from version 2 on.
+            if (layer.layer_surface.getVersion() >= 2) layer.layer_surface.setLayer(value);
+            layer.state.layer = update.layer;
+        }
+        if (fields & windowing.LayerSurfaceField.anchor != 0) {
+            layer.layer_surface.setAnchor(layerAnchor(update.anchor));
+            layer.state.anchor = update.anchor;
+        }
+        if (fields & windowing.LayerSurfaceField.exclusive_zone != 0) {
+            layer.layer_surface.setExclusiveZone(update.exclusive_zone);
+            layer.state.exclusive_zone = update.exclusive_zone;
+        }
+        if (fields & windowing.LayerSurfaceField.margin != 0) {
+            layer.layer_surface.setMargin(
+                update.margin_top,
+                update.margin_right,
+                update.margin_bottom,
+                update.margin_left,
+            );
+            layer.state.margin_top = update.margin_top;
+            layer.state.margin_right = update.margin_right;
+            layer.state.margin_bottom = update.margin_bottom;
+            layer.state.margin_left = update.margin_left;
+        }
+        if (new_interactivity) |value| {
+            layer.layer_surface.setKeyboardInteractivity(value);
+            layer.state.keyboard_interactivity = update.keyboard_interactivity;
+        }
+        if (fields & windowing.LayerSurfaceField.accepts_input != 0) {
+            layer.state.accepts_input = if (update.accepts_input != 0) 1 else 0;
+        }
+
+        // Namespace and output are creation-only and their pointers are only
+        // valid during the call that supplied them.
+        layer.state.namespace = null;
+        layer.state.output = null;
+    }
+
     fn writeLayerSurface(self: *Window, state: windowing.LayerSurface) !void {
         std.debug.assert(self.role == .layer);
         const layer = &self.role.layer;
