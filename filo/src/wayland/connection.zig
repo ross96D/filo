@@ -24,8 +24,6 @@ pub const Output = struct {
     node: std.DoublyLinkedList.Node = .{},
     registry_name: u32,
     proxy: *wl.Output,
-    /// Stable id exposed to Dart. Owned by `Globals`.
-    id: [:0]u8,
     /// Connector name from `wl_output.name`, when available.
     name: ?[:0]u8 = null,
     /// Human-readable description from `wl_output.description`, when available.
@@ -43,12 +41,18 @@ pub const Output = struct {
     }
 };
 
+pub const GlobalType = union(enum) {
+    output: u32,
+};
+
 /// The registry and everything that is a Wayland global: the display and its
 /// registry, the compositor, xdg-shell, the data device manager, the optional
 /// protocol managers, and the outputs. This lives outside `Connection`; a
 /// `Connection` only references it.
 pub const Globals = struct {
     allocator: std.mem.Allocator,
+    observer: ?GlobalObserver = null,
+
     display: *wl.Display,
     registry: *wl.Registry,
 
@@ -106,15 +110,9 @@ pub const Globals = struct {
         const output = try self.allocator.create(Output);
         errdefer self.allocator.destroy(output);
 
-        // Until the name event arrives, use a session-only fallback id. It is
-        // replaced by the connector name as soon as the compositor sends it.
-        const id = try self.allocator.printSentinel("wl-{d}", .{registry_name}, 0);
-        errdefer self.allocator.free(id);
-
         output.* = .{
             .registry_name = registry_name,
             .proxy = proxy,
-            .id = id,
         };
         proxy.setListener(*Globals, outputListener, self);
         self.outputs.append(&output.node);
@@ -122,7 +120,7 @@ pub const Globals = struct {
         if (self.display_output == null) self.display_output = output;
     }
 
-    fn removeOutput(self: *Globals, registry_name: u32) void {
+    fn removeOutput(self: *Globals, registry_name: u32) bool {
         var found: ?*Output = null;
         var it = self.outputs.first;
         while (it) |node| : (it = node.next) {
@@ -132,7 +130,7 @@ pub const Globals = struct {
                 break;
             }
         }
-        const removed = found orelse return;
+        const removed = found orelse return false;
 
         self.outputs.remove(&removed.node);
 
@@ -144,6 +142,7 @@ pub const Globals = struct {
             self.applyDisplayMetrics();
         }
         self.destroyOutput(removed);
+        return true;
     }
 
     fn destroyOutput(self: *Globals, output: *Output) void {
@@ -153,7 +152,6 @@ pub const Globals = struct {
         } else {
             @as(*wl.Proxy, @ptrCast(output.proxy)).destroy();
         }
-        self.allocator.free(output.id);
         if (output.name) |name| self.allocator.free(name);
         if (output.description) |description| self.allocator.free(description);
         self.allocator.destroy(output);
@@ -183,11 +181,11 @@ pub const Globals = struct {
     }
 
     /// Resolve a stable output id (connector name) to the bound output.
-    pub fn outputForId(self: *const Globals, id: []const u8) ?*Output {
+    pub fn outputForId(self: *const Globals, id: u32) ?*Output {
         var it = self.outputs.first;
         while (it) |node| : (it = node.next) {
             const output = Output.fromNode(node);
-            if (std.mem.eql(u8, output.id, id)) return output;
+            if (output.registry_name == id) return output;
         }
         return null;
     }
@@ -196,7 +194,7 @@ pub const Globals = struct {
         var it = self.outputs.first;
         while (it) |node| : (it = node.next) {
             const output = Output.fromNode(node);
-            if (output.proxy == proxy) return output;
+            if (output.proxy.getId() == proxy.getId()) return output;
         }
         return null;
     }
@@ -387,24 +385,21 @@ pub const Globals = struct {
                 if (output == self.display_output) self.applyDisplayMetrics();
             },
             .name => |event_name| {
-                const name = std.mem.span(event_name.name);
+                const name: [:0]const u8 = std.mem.span(event_name.name);
                 const new_name = self.allocator.dupeSentinel(u8, name, 0) catch return;
-                const new_id = self.allocator.dupeSentinel(u8, name, 0) catch {
-                    self.allocator.free(new_name);
-                    return;
-                };
                 if (output.name) |old| self.allocator.free(old);
-                self.allocator.free(output.id);
                 output.name = new_name;
-                output.id = new_id;
             },
             .description => |event_description| {
-                const description = std.mem.span(event_description.description);
+                const description: [:0]const u8 = std.mem.span(event_description.description);
                 const owned = self.allocator.dupeSentinel(u8, description, 0) catch return;
                 if (output.description) |old| self.allocator.free(old);
                 output.description = owned;
             },
             else => {},
+        }
+        if (self.observer) |obs| {
+            obs.notify(obs.ctx, .{ .updated = .{ .output = output.registry_name } });
         }
     }
 
@@ -427,7 +422,7 @@ pub const Globals = struct {
                 } else if (std.mem.orderZ(u8, global.interface, wl.Seat.interface.name) == .eq) {
                     self.seat_name = global.name;
                 } else if (std.mem.orderZ(u8, global.interface, wl.Output.interface.name) == .eq) {
-                    self.addOutput(global.name, global.version) catch {};
+                    self.addOutput(global.name, global.version) catch @panic("TODO: handle OOM");
                 } else if (std.mem.orderZ(u8, global.interface, wp.CursorShapeManagerV1.interface.name) == .eq) {
                     if (self.cursor_shape_manager == null) {
                         const version = @min(global.version, wp.CursorShapeManagerV1.generated_version);
@@ -459,8 +454,25 @@ pub const Globals = struct {
                         }
                     }
                 }
+
+                // TODO notify addition on other interfaces
+                if (std.mem.orderZ(u8, global.interface, wl.Output.interface.name) == .eq) {
+                    if (self.observer) |obs| {
+                        obs.notify(obs.ctx, .{ .added = .{ .output = global.name } });
+                    }
+                }
             },
-            .global_remove => |removed| self.removeOutput(removed.name),
+            .global_remove => |removed| {
+                if (self.removeOutput(removed.name)) {
+                    if (self.observer) |obs| {
+                        obs.notify(obs.ctx, .{
+                            .removed = .{
+                                .output = removed.name,
+                            },
+                        });
+                    }
+                }
+            },
         }
     }
 
@@ -834,6 +846,17 @@ fn protocolShape(shape: mouse_cursor.Cursor.Shape) wp.CursorShapeDeviceV1.Shape 
         .zoom_out => .zoom_out,
     };
 }
+
+pub const GlobalEvent = union(enum) {
+    added: GlobalType,
+    removed: GlobalType,
+    updated: GlobalType,
+};
+
+pub const GlobalObserver = struct {
+    ctx: *anyopaque,
+    notify: *const fn (ctx: *anyopaque, event: GlobalEvent) void,
+};
 
 /// How long one refresh lasts, from a `wl_output` mode's refresh rate in mHz.
 fn framePeriodNs(refresh_mhz: u32) u64 {

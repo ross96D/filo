@@ -42,8 +42,8 @@ class FiloWindowingOwner implements WindowingOwner {
   /// A snapshot of the outputs currently advertised by the compositor.
   List<FiloOutput> get outputs => backend.outputs;
 
-  /// Finds an output by its stable id, or null when it is not connected.
-  FiloOutput? outputById(String id) {
+  /// Finds an output by its id, or null when it is not connected.
+  FiloOutput? outputById(int id) {
     for (final output in outputs) {
       if (output.id == id) return output;
     }

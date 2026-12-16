@@ -163,7 +163,7 @@ pub const Runtime = struct {
             state.margin_right = boot.margin_right;
             state.margin_bottom = boot.margin_bottom;
             state.margin_left = boot.margin_left;
-            state.output = null;
+            state.output = 0;
             state.accepts_input = if (boot.accepts_input) 1 else 0;
             break :blk try globals.createLayer(.{
                 .state = state,
@@ -239,6 +239,10 @@ pub const Runtime = struct {
             .globals = globals,
             .conn = conn,
             .eng = eng,
+        };
+        globals.observer = connection.GlobalObserver{
+            .ctx = &self.app,
+            .notify = app_mod.App.onGlobalEvent,
         };
         self.app.frame_clock = try frame_clock.FrameClock.init(
             &self.app.ctx,

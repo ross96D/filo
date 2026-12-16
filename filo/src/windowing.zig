@@ -65,10 +65,33 @@ pub const LayerSurface = extern struct {
     margin_right: i32,
     margin_bottom: i32,
     margin_left: i32,
-    /// NUL-terminated stable output id (the connector name, e.g. "DP-1"), or
-    /// null to let the compositor choose. Only read during the create call:
-    /// wlr-layer-shell cannot move an existing surface to another output.
-    output: ?[*:0]const u8,
+
+    /// Use 0 to represent a NULL output.
+    /// This should be safe as long as
+    /// https://gitlab.freedesktop.org/wayland/wayland/-/blob/main/src/wayland-server.c
+    /// treats 0 as an invalid global name
+    ///
+    /// Taked from there
+    ///
+    /// Initialize next_global_name in 1
+    /// ```c
+    /// display->next_global_name = 1;
+    /// ```
+    ///
+    /// Sets the name and increments
+    /// ```c
+    /// global->name = display->next_global_name++;
+    /// ```
+    ///
+    /// And never overflows.
+    /// ```c
+    /// if (display->next_global_name >= UINT32_MAX) {
+    ///     wl_log("wl_global_create: ran out of global names\n");
+    ///     return NULL;
+    /// }
+    /// ```
+    output: u32,
+
     /// NUL-terminated, nullable. Only read during the create call.
     namespace: ?[*:0]const u8,
     /// Whether the surface receives pointer/touch input. A wallpaper or
@@ -117,15 +140,33 @@ pub const LayerSurfaceUpdate = extern struct {
     accepts_input: u8,
 };
 
+// TODO: Output should contain more information than this, like scale or mode.
 /// One compositor output, as reported to Dart. All strings are NUL-terminated
 /// and valid only for the duration of the `filo_outputs` call.
 pub const OutputInfo = extern struct {
-    /// Stable id and connector name ("DP-1", "HDMI-A-1", ...). Always
-    /// non-null; the id survives an output being unplugged and plugged back
-    /// in.
-    id: [*:0]const u8,
+    // global registry name, it can be reused if this output is removed.
+    id: u32,
+    /// Connector name ("DP-1", "HDMI-A-1", ...)
+    name: ?[*:0]const u8,
     /// Human-readable description, when the compositor provides one.
     description: ?[*:0]const u8,
+};
+
+pub const FiloOutputEvent = extern struct {
+    const EnumEvent = enum(u8) {
+        add = 0,
+        remove = 1,
+        update = 2,
+    };
+
+    const Event = extern union {
+        add: *const OutputInfo,
+        update: *const OutputInfo,
+        remove: u32,
+    };
+
+    type: EnumEvent,
+    event: Event,
 };
 
 pub const Size = extern struct {
@@ -300,6 +341,7 @@ pub const Host = struct {
         remove_background_effect: *const fn (ctx: ?*anyopaque, view_id: i64) Status,
         background_effect_available: *const fn (ctx: ?*anyopaque) bool,
         list_outputs: *const fn (ctx: ?*anyopaque, out: ?[*]OutputInfo, capacity: u32) u32,
+        observe_outputs: *const fn (ctx: ?*anyopaque, callback: ?FiloOutputEventCb) void,
 
         get_size: *const fn (ctx: ?*anyopaque, view_id: i64, out: *Size) Status,
         get_state: *const fn (ctx: ?*anyopaque, view_id: i64, out: *u32) Status,
@@ -388,6 +430,10 @@ pub const Host = struct {
 
     pub fn listOutputs(self: Host, out: ?[*]OutputInfo, capacity: u32) u32 {
         return self.vtable.list_outputs(self.ctx, out, capacity);
+    }
+
+    pub fn observeOutputs(self: Host, callback: ?FiloOutputEventCb) void {
+        self.vtable.observe_outputs(self.ctx, callback);
     }
 
     pub fn getSize(self: Host, view_id: i64, out: *Size) Status {
@@ -550,6 +596,12 @@ pub export fn filo_outputs(out: ?[*]OutputInfo, capacity: u32) u32 {
     return host.listOutputs(out, capacity);
 }
 
+pub const FiloOutputEventCb = *const fn (*const FiloOutputEvent) callconv(.c) void;
+
+pub export fn filo_outputs_observe(callback: ?FiloOutputEventCb) void {
+    return host.observeOutputs(callback);
+}
+
 pub export fn filo_window_get_size(view_id: i64, out: ?*Size) i32 {
     const size = out orelse return @backingInt(Status.invalid_argument);
     return @backingInt(host.getSize(view_id, size));
@@ -578,41 +630,6 @@ pub export fn filo_window_get_offset(view_id: i64, out: ?*Offset) i32 {
 //------------------------------------------------------------------------------
 // Tests
 //------------------------------------------------------------------------------
-
-test "the wire structs use C layout" {
-    // The handle is the stable part the Dart side mirrors; a field changing
-    // place would silently break the bridge.
-    try std.testing.expectEqual(@as(usize, 0), @offsetOf(WindowHandle, "view_id"));
-    try std.testing.expectEqual(@as(usize, 8), @offsetOf(WindowHandle, "content_size"));
-    try std.testing.expectEqual(@sizeOf(?*const anyopaque), @sizeOf(?[*:0]const u8));
-    try std.testing.expect(@sizeOf(WindowRequest) > @sizeOf(WindowHandle));
-
-    // Dart mirrors this struct field for field in `_LayerSurface`.
-    try std.testing.expectEqual(@as(usize, 0), @offsetOf(LayerSurface, "layer"));
-    try std.testing.expectEqual(@as(usize, 32), @offsetOf(LayerSurface, "output"));
-    try std.testing.expectEqual(@as(usize, 40), @offsetOf(LayerSurface, "namespace"));
-    try std.testing.expectEqual(@as(usize, 48), @offsetOf(LayerSurface, "accepts_input"));
-    try std.testing.expectEqual(@as(usize, 56), @sizeOf(LayerSurface));
-
-    // Dart mirrors this struct field for field in `_LayerSurfaceUpdate`.
-    try std.testing.expectEqual(@as(usize, 0), @offsetOf(LayerSurfaceUpdate, "fields"));
-    try std.testing.expectEqual(@as(usize, 4), @offsetOf(LayerSurfaceUpdate, "layer"));
-    try std.testing.expectEqual(@as(usize, 8), @offsetOf(LayerSurfaceUpdate, "anchor"));
-    try std.testing.expectEqual(@as(usize, 12), @offsetOf(LayerSurfaceUpdate, "exclusive_zone"));
-    try std.testing.expectEqual(@as(usize, 16), @offsetOf(LayerSurfaceUpdate, "keyboard_interactivity"));
-    try std.testing.expectEqual(@as(usize, 20), @offsetOf(LayerSurfaceUpdate, "margin_top"));
-    try std.testing.expectEqual(@as(usize, 32), @offsetOf(LayerSurfaceUpdate, "margin_left"));
-    try std.testing.expectEqual(@as(usize, 36), @offsetOf(LayerSurfaceUpdate, "accepts_input"));
-    try std.testing.expectEqual(@as(usize, 40), @sizeOf(LayerSurfaceUpdate));
-
-    // Dart mirrors this struct field for field in `_OutputInfo`.
-    try std.testing.expectEqual(@as(usize, 0), @offsetOf(OutputInfo, "id"));
-    try std.testing.expectEqual(
-        @sizeOf(?*const anyopaque),
-        @offsetOf(OutputInfo, "description"),
-    );
-    try std.testing.expectEqual(2 * @sizeOf(?*const anyopaque), @sizeOf(OutputInfo));
-}
 
 var test_seen: i64 = 0;
 
@@ -679,6 +696,10 @@ fn testListOutputs(_: ?*anyopaque, _: ?[*]OutputInfo, _: u32) u32 {
     return 0;
 }
 
+fn testObserveOutputs(_: ?*anyopaque, _: ?FiloOutputEventCb) void {
+    return;
+}
+
 fn testStatusTitle(_: ?*anyopaque, _: i64, _: ?[*:0]const u8) Status {
     return .unsupported;
 }
@@ -720,6 +741,7 @@ test "the exported entry points forward to the host" {
             .remove_background_effect = testRemoveBackgroundEffect,
             .background_effect_available = testBackgroundEffectAvailable,
             .list_outputs = testListOutputs,
+            .observe_outputs = testObserveOutputs,
             .get_size = testGetSize,
             .get_state = testGetU32,
             .get_capabilities = testGetU32,

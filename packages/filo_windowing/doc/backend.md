@@ -29,21 +29,21 @@ may create a new view and return another id.
 
 ## Request fields
 
-| Field | Meaning |
-| --- | --- |
-| `kind` | `toplevel`, `popup`, or `layer` |
-| `size` | Preferred logical content size; null means size to content |
-| `constraints` | Logical min/max size constraints |
-| `resizable` | Whether the user may resize after creation |
-| `sizedToContent` | Whether the backend derives the window size from its content |
-| `modal` | Whether a dialog is modal to `parentViewId` |
-| `decorated` | Whether the window has decorations |
-| `grab` | Request an explicit `xdg_popup.grab`; tooltips should leave this false |
-| `title` | Initial title |
-| `parentViewId` | Parent window view id, or -1 |
-| `preferredViewId` | Suggested view id to adopt (usually 0), or -1 |
-| `positioner` | Popup/tooltip placement, including its anchor rect |
-| `layer` | Layer-shell properties, required for `layer` windows |
+| Field             | Meaning                                                                |
+| ----------------- | ---------------------------------------------------------------------- |
+| `kind`            | `toplevel`, `popup`, or `layer`                                        |
+| `size`            | Preferred logical content size; null means size to content             |
+| `constraints`     | Logical min/max size constraints                                       |
+| `resizable`       | Whether the user may resize after creation                             |
+| `sizedToContent`  | Whether the backend derives the window size from its content           |
+| `modal`           | Whether a dialog is modal to `parentViewId`                            |
+| `decorated`       | Whether the window has decorations                                     |
+| `grab`            | Request an explicit `xdg_popup.grab`; tooltips should leave this false |
+| `title`           | Initial title                                                          |
+| `parentViewId`    | Parent window view id, or -1                                           |
+| `preferredViewId` | Suggested view id to adopt (usually 0), or -1                          |
+| `positioner`      | Popup/tooltip placement, including its anchor rect                     |
+| `layer`           | Layer-shell properties, required for `layer` windows                   |
 
 All `Size`, `Rect`, and `Offset` values are **logical pixels**. Convert to
 physical or native coordinates in the backend using the view's device pixel
@@ -112,15 +112,15 @@ returns.
 The callbacks are invoked **synchronously on the UI isolate**, on the thread
 that owns the windowing loop. `FiloWindowObserver` carries the values:
 
-| Callback | Meaning |
-| --- | --- |
-| `onConfigure(Size)` | The compositor configured a new logical content size |
-| `onStateChanged(int)` | The `xdg_toplevel.state` bitmask changed |
-| `onCapabilitiesChanged(int)` | The `xdg_toplevel.wm_capabilities` bitmask changed |
-| `onTitleChanged(String)` | The title changed |
-| `onMoved(Offset)` | A popup moved, relative to its parent |
-| `onClose()` | A close was requested; the window is still alive |
-| `onDestroy()` | The native window and its Flutter view are gone |
+| Callback                     | Meaning                                              |
+| ---------------------------- | ---------------------------------------------------- |
+| `onConfigure(Size)`          | The compositor configured a new logical content size |
+| `onStateChanged(int)`        | The `xdg_toplevel.state` bitmask changed             |
+| `onCapabilitiesChanged(int)` | The `xdg_toplevel.wm_capabilities` bitmask changed   |
+| `onTitleChanged(String)`     | The title changed                                    |
+| `onMoved(Offset)`            | A popup moved, relative to its parent                |
+| `onClose()`                  | A close was requested; the window is still alive     |
+| `onDestroy()`                | The native window and its Flutter view are gone      |
 
 `onDestroy` is the last callback for a window; after it returns the backend may
 release the native callables.
@@ -182,16 +182,16 @@ The controller marks itself destroyed and calls its delegate's
 A `layer` request creates a `zwlr_layer_shell_v1` surface. `request.layer`
 carries:
 
-| Field | Meaning |
-| --- | --- |
-| `layer` | `background`, `bottom`, `top`, or `overlay` |
-| `anchors` | An edge bitmask (`top`, `bottom`, `left`, `right`) |
-| `exclusiveZone` | Reserved space; -1 ignores other zones |
-| `keyboardInteractivity` | `none`, `exclusive`, or `onDemand` |
-| `margin` | Distance from the anchored edges |
-| `output` | Stable output id (the connector name, e.g. `DP-1`), or null |
-| `namespace` | Non-empty role namespace, e.g. `my-bar` |
-| `acceptsInput` | Whether the surface receives pointer/touch input |
+| Field                   | Meaning                                            |
+| ----------------------- | -------------------------------------------------- |
+| `layer`                 | `background`, `bottom`, `top`, or `overlay`        |
+| `anchors`               | An edge bitmask (`top`, `bottom`, `left`, `right`) |
+| `exclusiveZone`         | Reserved space; -1 ignores other zones             |
+| `keyboardInteractivity` | `none`, `exclusive`, or `onDemand`                 |
+| `margin`                | Distance from the anchored edges                   |
+| `output`                | output id, 0 to denote no output preference        |
+| `namespace`             | Non-empty role namespace, e.g. `my-bar`            |
+| `acceptsInput`          | Whether the surface receives pointer/touch input   |
 
 The backend must reject a zero width or height that is not anchored to both
 opposite edges. The output and namespace are fixed at creation;

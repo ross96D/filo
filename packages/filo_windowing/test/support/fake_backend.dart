@@ -12,8 +12,7 @@ import 'package:flutter/src/widgets/_window_positioner.dart';
 class FakeBackend implements FiloWindowingBackend {
   final List<FiloWindowRequest> requests = <FiloWindowRequest>[];
   final List<String> calls = <String>[];
-  final List<FiloLayerSurfaceUpdate> layerSurfaceUpdates =
-      <FiloLayerSurfaceUpdate>[];
+  final List<FiloLayerSurfaceUpdate> layerSurfaceUpdates = <FiloLayerSurfaceUpdate>[];
   final Map<int, FiloWindowObserver> observers = <int, FiloWindowObserver>{};
 
   /// Whether [isBackgroundEffectAvailable] reports support.
@@ -32,9 +31,7 @@ class FakeBackend implements FiloWindowingBackend {
   FiloWindowHandle createWindow(FiloWindowRequest request) {
     requests.add(request);
 
-    final id = !_adoptedImplicit && request.preferredViewId == 0
-        ? 0
-        : _nextId++;
+    final id = !_adoptedImplicit && request.preferredViewId == 0 ? 0 : _nextId++;
     if (id == 0) _adoptedImplicit = true;
     lastViewId = id;
 
@@ -52,6 +49,11 @@ class FakeBackend implements FiloWindowingBackend {
   void observe(int viewId, FiloWindowObserver observer) {
     observers[viewId] = observer;
     calls.add('observe:$viewId');
+  }
+
+  @override
+  void observeOutputs(FiloOutputObserver? observer) {
+    // TODO: implement observeOutputs
   }
 
   @override
@@ -83,23 +85,18 @@ class FakeBackend implements FiloWindowingBackend {
   void activate(int viewId) => calls.add('activate:$viewId');
 
   @override
-  void setMaximized(int viewId, bool maximized) =>
-      calls.add('setMaximized:$viewId:$maximized');
+  void setMaximized(int viewId, bool maximized) => calls.add('setMaximized:$viewId:$maximized');
 
   @override
-  void setMinimized(int viewId, bool minimized) =>
-      calls.add('setMinimized:$viewId:$minimized');
+  void setMinimized(int viewId, bool minimized) => calls.add('setMinimized:$viewId:$minimized');
 
   @override
   void setFullscreen(int viewId, bool fullscreen, {Display? display}) =>
       calls.add('setFullscreen:$viewId:$fullscreen');
 
   @override
-  void updatePosition(
-    int viewId, {
-    Rect? anchorRect,
-    WindowPositioner? positioner,
-  }) => calls.add('updatePosition:$viewId');
+  void updatePosition(int viewId, {Rect? anchorRect, WindowPositioner? positioner}) =>
+      calls.add('updatePosition:$viewId');
 
   @override
   void updateLayerSurface(int viewId, FiloLayerSurfaceUpdate update) {
@@ -108,18 +105,13 @@ class FakeBackend implements FiloWindowingBackend {
   }
 
   @override
-  void setBackgroundEffect(
-    int viewId,
-    FiloRect region,
-    FiloBackgroundEffect effect,
-  ) => calls.add(
+  void setBackgroundEffect(int viewId, FiloRect region, FiloBackgroundEffect effect) => calls.add(
     'setBackgroundEffect:$viewId:${effect.name}:'
     '${region.width.round()}x${region.height.round()}',
   );
 
   @override
-  void removeBackgroundEffect(int viewId) =>
-      calls.add('removeBackgroundEffect:$viewId');
+  void removeBackgroundEffect(int viewId) => calls.add('removeBackgroundEffect:$viewId');
 
   @override
   bool get isBackgroundEffectAvailable => backgroundEffectAvailable;
@@ -128,6 +120,5 @@ class FakeBackend implements FiloWindowingBackend {
   List<FiloOutput> outputs = const <FiloOutput>[];
 
   @override
-  void setParent(int viewId, int parentViewId) =>
-      calls.add('setParent:$viewId:$parentViewId');
+  void setParent(int viewId, int parentViewId) => calls.add('setParent:$viewId:$parentViewId');
 }

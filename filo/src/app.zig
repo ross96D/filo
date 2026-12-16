@@ -210,6 +210,8 @@ pub const App = struct {
     saw_view: bool = false,
     /// The loop sources are only registered once, by `runLoop`.
     loop_sources_added: bool = false,
+    /// Callback for when an output is removed or added
+    on_output_event: ?windowing.FiloOutputEventCb = null,
 
     fn viewForId(self: *App, id: engine.ViewId) ?*View {
         return self.views_by_id.get(id);
@@ -592,9 +594,8 @@ pub const App = struct {
     /// namespace. The caller owns the returned window until it is adopted.
     fn createLayerWindow(self: *App, req: *const windowing.WindowRequest) !*window.Window {
         const state = req.layer_surface;
-        const output = if (state.output) |output_id| blk: {
-            const target = self.ctx.globals.outputForId(std.mem.span(output_id)) orelse
-                return error.UnknownOutput;
+        const output = if (state.output != 0) blk: {
+            const target = self.ctx.globals.outputForId(state.output) orelse return error.UnknownOutput;
             break :blk target.proxy;
         } else null;
 
@@ -736,6 +737,7 @@ pub const App = struct {
     /// the old isolate created, which the new isolate has no handles for.
     fn resetForRestart(self: *App) void {
         self.implicit_adopted = false;
+        self.on_output_event = null;
 
         var orphaned: usize = 0;
         for (self.views.items) |view| {
@@ -893,6 +895,91 @@ pub const App = struct {
         return true;
     }
 
+    pub fn onGlobalEvent(ctx: ?*anyopaque, event: connection.GlobalEvent) void {
+        const self: *App = @ptrCast(@alignCast(ctx));
+        switch (event) {
+            .added => |e| self.onGlobalAdd(e),
+            .updated => |e| self.onGlobalUpdated(e),
+            .removed => |e| self.onGlobalRemoved(e),
+        }
+    }
+
+    pub fn onGlobalAdd(self: *App, @"type": connection.GlobalType) void {
+        if (@"type" == .output) {
+            if (self.on_output_event) |cb| {
+                const outputs = self.ctx.globals.outputs;
+
+                var it = outputs.first;
+                var output: *connection.Output = undefined;
+                while (it) |node| : (it = node.next) {
+                    output = connection.Output.fromNode(node);
+                    if (output.registry_name == @"type".output) {
+                        break;
+                    }
+                }
+
+                if (it == null) {
+                    @panic("global add output but it could not be found");
+                }
+
+                const output_info = windowing.OutputInfo{
+                    .id = output.registry_name,
+                    .name = if (output.name) |name| name.ptr else null,
+                    .description = if (output.description) |desc| desc.ptr else null,
+                };
+                const event = windowing.FiloOutputEvent{
+                    .type = .add,
+                    .event = .{ .add = &output_info },
+                };
+                cb(&event);
+            }
+        }
+    }
+
+    pub fn onGlobalUpdated(self: *App, @"type": connection.GlobalType) void {
+        if (@"type" == .output) {
+            if (self.on_output_event) |cb| {
+                const outputs = self.ctx.globals.outputs;
+
+                var it = outputs.first;
+                var output: *connection.Output = undefined;
+                while (it) |node| : (it = node.next) {
+                    output = connection.Output.fromNode(node);
+                    if (output.registry_name == @"type".output) {
+                        break;
+                    }
+                }
+
+                if (it == null) {
+                    @panic("global updated output but it could not be found");
+                }
+
+                const output_info = windowing.OutputInfo{
+                    .id = output.registry_name,
+                    .name = if (output.name) |name| name.ptr else null,
+                    .description = if (output.description) |desc| desc.ptr else null,
+                };
+                const event = windowing.FiloOutputEvent{
+                    .type = .update,
+                    .event = .{ .update = &output_info },
+                };
+                cb(&event);
+            }
+        }
+    }
+
+    pub fn onGlobalRemoved(self: *App, @"type": connection.GlobalType) void {
+        if (@"type" == .output) {
+            if (self.on_output_event) |cb| {
+                const event = windowing.FiloOutputEvent{
+                    .type = .remove,
+                    .event = .{ .remove = @"type".output },
+                };
+                cb(&event);
+            }
+        }
+    }
+
     pub fn toHost(self: *App) windowing.Host {
         return .{ .ctx = self, .vtable = .{
             .create = bridgeCreate,
@@ -912,6 +999,7 @@ pub const App = struct {
             .remove_background_effect = bridgeRemoveBackgroundEffect,
             .background_effect_available = bridgeBackgroundEffectAvailable,
             .list_outputs = bridgeListOutputs,
+            .observe_outputs = bridgeObserveOutputs,
             .get_size = bridgeGetSize,
             .get_state = bridgeGetState,
             .get_capabilities = bridgeGetCapabilities,
@@ -1277,13 +1365,10 @@ pub const App = struct {
 
         const outputs = app.ctx.globals.outputs;
 
-        // Only outputs with a connector name have a stable id. An output that
-        // never received `wl_output.name` is not targetable across reconnects,
-        // so it is left out of the snapshot.
         var total: usize = 0;
         var it = outputs.first;
         while (it) |node| : (it = node.next) {
-            if (connection.Output.fromNode(node).name != null) total += 1;
+            total += 1;
         }
 
         if (out) |buffer| {
@@ -1292,16 +1377,23 @@ pub const App = struct {
             it = outputs.first;
             while (it) |node| : (it = node.next) {
                 const output = connection.Output.fromNode(node);
-                if (output.name == null) continue;
                 if (written >= max) break;
                 buffer[written] = .{
-                    .id = output.id.ptr,
+                    .id = output.registry_name,
+                    .name = if (output.name) |n| n.ptr else null,
                     .description = if (output.description) |description| description.ptr else null,
                 };
                 written += 1;
             }
         }
         return @intCast(total);
+    }
+
+    fn bridgeObserveOutputs(ctx: ?*anyopaque, callback: ?windowing.FiloOutputEventCb) void {
+        const app: *App = @ptrCast(@alignCast(ctx.?));
+        if (!app.ctx_ready) return;
+
+        app.on_output_event = callback;
     }
 
     fn bridgeGetSize(

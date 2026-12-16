@@ -87,7 +87,8 @@ final class _LayerSurface extends Struct {
   @Int32()
   external int marginLeft;
 
-  external Pointer<Utf8> output;
+  @Uint32()
+  external int output;
 
   external Pointer<Utf8> namespace;
 
@@ -139,7 +140,10 @@ abstract final class _LayerSurfaceField {
 }
 
 final class _OutputInfo extends Struct {
-  external Pointer<Utf8> id;
+  @Uint32()
+  external int id;
+
+  external Pointer<Utf8> name;
   external Pointer<Utf8> description;
 }
 
@@ -196,23 +200,24 @@ final class _WindowHandle extends Struct {
   external _Offset offsetFromParent;
 }
 
-// final class _WindowCallbacks extends Struct {
-//   external Pointer<NativeFunction<Void Function(Int32, Int32)>> onConfigure;
-//   external Pointer<NativeFunction<Void Function(Uint32)>> onState;
-//   external Pointer<NativeFunction<Void Function(Uint32)>> onCapabilities;
-//   external Pointer<NativeFunction<Void Function(Pointer<Utf8>)>> onTitle;
-//   external Pointer<NativeFunction<Void Function(Int32, Int32)>> onMoved;
-//   external Pointer<NativeFunction<Void Function()>> onClose;
-//   external Pointer<NativeFunction<Void Function()>> onDestroy;
-// }
+final class _FiloOutputEventUnion extends Union {
+  external Pointer<_OutputInfo> add;
+  external Pointer<_OutputInfo> update;
+  @Uint32()
+  external int remove;
+}
+
+final class _FiloOutputEvent extends Struct {
+  @Uint8()
+  external int type;
+
+  external _FiloOutputEventUnion event;
+}
 
 @Native<Int32 Function(Pointer<_WindowRequest>, Pointer<_WindowHandle>)>(
   symbol: 'filo_window_create',
 )
-external int _create(
-  Pointer<_WindowRequest> request,
-  Pointer<_WindowHandle> out,
-);
+external int _create(Pointer<_WindowRequest> request, Pointer<_WindowHandle> out);
 
 @Native<Int32 Function(Int64)>(symbol: 'filo_window_destroy')
 external int _destroy(int viewId);
@@ -246,16 +251,8 @@ external int _setTitle(int viewId, Pointer<Utf8> title);
 @Native<Int32 Function(Int64, Int32, Int32)>(symbol: 'filo_window_set_size')
 external int _setSize(int viewId, int width, int height);
 
-@Native<Int32 Function(Int64, Int32, Int32, Int32, Int32)>(
-  symbol: 'filo_window_set_constraints',
-)
-external int _setConstraints(
-  int viewId,
-  int minWidth,
-  int minHeight,
-  int maxWidth,
-  int maxHeight,
-);
+@Native<Int32 Function(Int64, Int32, Int32, Int32, Int32)>(symbol: 'filo_window_set_constraints')
+external int _setConstraints(int viewId, int minWidth, int minHeight, int maxWidth, int maxHeight);
 
 @Native<Int32 Function(Int64)>(symbol: 'filo_window_activate')
 external int _activate(int viewId);
@@ -275,28 +272,15 @@ external int _setParent(int viewId, int parentViewId);
 @Native<Int32 Function(Int64, Pointer<_Rect>, Pointer<_Positioner>)>(
   symbol: 'filo_window_update_position',
 )
-external int _updatePosition(
-  int viewId,
-  Pointer<_Rect> anchor,
-  Pointer<_Positioner> positioner,
-);
+external int _updatePosition(int viewId, Pointer<_Rect> anchor, Pointer<_Positioner> positioner);
 
 @Native<Int32 Function(Int64, Pointer<_LayerSurfaceUpdate>)>(
   symbol: 'filo_window_update_layer_surface',
 )
-external int _updateLayerSurface(
-  int viewId,
-  Pointer<_LayerSurfaceUpdate> update,
-);
+external int _updateLayerSurface(int viewId, Pointer<_LayerSurfaceUpdate> update);
 
-@Native<Int32 Function(Int64, Int32, Pointer<_Rect>)>(
-  symbol: 'filo_window_set_background_effect',
-)
-external int _setBackgroundEffect(
-  int viewId,
-  int effect,
-  Pointer<_Rect> region,
-);
+@Native<Int32 Function(Int64, Int32, Pointer<_Rect>)>(symbol: 'filo_window_set_background_effect')
+external int _setBackgroundEffect(int viewId, int effect, Pointer<_Rect> region);
 
 @Native<Int32 Function(Int64)>(symbol: 'filo_window_remove_background_effect')
 external int _removeBackgroundEffect(int viewId);
@@ -307,6 +291,13 @@ external int _backgroundEffectAvailable();
 @Native<Uint32 Function(Pointer<_OutputInfo>, Uint32)>(symbol: 'filo_outputs')
 external int _outputs(Pointer<_OutputInfo> out, int capacity);
 
+@Native<Void Function(Pointer<NativeFunction<Void Function(Pointer<_FiloOutputEvent>)>>)>(
+  symbol: 'filo_outputs_observe',
+)
+external void _observeOutputs(
+  Pointer<NativeFunction<Void Function(Pointer<_FiloOutputEvent>)>> callback,
+);
+
 //------------------------------------------------------------------------------
 // Native backend
 //------------------------------------------------------------------------------
@@ -315,13 +306,52 @@ external int _outputs(Pointer<_OutputInfo> out, int capacity);
 /// embedder exports from the process image.
 class FiloNativeBackend implements FiloWindowingBackend {
   final Map<int, _WindowRecord> _windows = <int, _WindowRecord>{};
+  late final _OutputObserver _outputObserver;
+
+  FiloNativeBackend() {
+    {
+      // fill outputs
+      final count = _outputs(nullptr, 0);
+      if (count == 0) {
+        outputs = <FiloOutput>[];
+      } else {
+        final infos = calloc<_OutputInfo>(count);
+        try {
+          final written = _outputs(infos, count);
+          final length = written < count ? written : count;
+
+          outputs = [
+            for (int i = 0; i < length; i++)
+              FiloOutput(
+                id: infos[i].id,
+                name: infos[i].name == nullptr ? null : infos[i].name.toDartString(),
+                description: infos[i].description == nullptr
+                    ? null
+                    : infos[i].description.toDartString(),
+              ),
+          ];
+        } finally {
+          calloc.free(infos);
+        }
+      }
+    }
+    _outputObserver = _OutputObserver(
+      onAdd: (output) => outputs.add(output),
+      onRemove: (removed) => outputs.removeWhere((e) => e.id == removed),
+      onUpdate: (output) {
+        final index = outputs.indexWhere((e) => e.id == output.id);
+        if (index != -1) {
+          outputs[index] = output;
+        }
+      },
+    );
+    _observeOutputs(_outputObserver._onOutputEvent.nativeFunction);
+  }
 
   @override
   FiloWindowHandle createWindow(FiloWindowRequest request) {
     if (request.kind == FiloWindowKind.layer && request.layer == null) {
-      throw const FiloWindowingException(
-        'createWindow failed: layer windows need a layer surface',
-      );
+      throw const FiloWindowingException('createWindow failed: layer windows need a layer surface');
     }
     if (request.layer != null && request.layer!.namespace.isEmpty) {
       throw const FiloWindowingException(
@@ -330,15 +360,9 @@ class FiloNativeBackend implements FiloWindowingBackend {
     }
     final requestPtr = calloc<_WindowRequest>();
     final handlePtr = calloc<_WindowHandle>();
-    final titlePtr = request.title == null
-        ? nullptr
-        : request.title!.toNativeUtf8();
-    final namespacePtr = request.layer == null
-        ? nullptr
-        : request.layer!.namespace.toNativeUtf8();
-    final outputPtr = request.layer?.output == null
-        ? nullptr
-        : request.layer!.output!.toNativeUtf8();
+    final titlePtr = request.title == null ? nullptr : request.title!.toNativeUtf8();
+    final namespacePtr = request.layer == null ? nullptr : request.layer!.namespace.toNativeUtf8();
+    final output = request.layer?.output;
     try {
       final ref = requestPtr.ref;
       ref.kind = request.kind.index;
@@ -357,12 +381,7 @@ class FiloNativeBackend implements FiloWindowingBackend {
       ref.parentViewId = request.parentViewId;
       ref.preferredViewId = request.preferredViewId;
       _writePositioner(ref.positioner, request.positioner);
-      _writeLayerSurface(
-        ref.layerSurface,
-        request.layer,
-        namespacePtr,
-        outputPtr,
-      );
+      _writeLayerSurface(ref.layerSurface, request.layer, namespacePtr, output);
 
       _check(_create(requestPtr, handlePtr), 'createWindow');
 
@@ -377,9 +396,7 @@ class FiloNativeBackend implements FiloWindowingBackend {
           handlePtr.ref.contentSize.width.toDouble(),
           handlePtr.ref.contentSize.height.toDouble(),
         ),
-        title: handlePtr.ref.title == nullptr
-            ? null
-            : handlePtr.ref.title.toDartString(),
+        title: handlePtr.ref.title == nullptr ? null : handlePtr.ref.title.toDartString(),
         toplevelState: handlePtr.ref.toplevelState,
         wmCapabilities: handlePtr.ref.wmCapabilities,
         offsetFromParent: Offset(
@@ -390,7 +407,6 @@ class FiloNativeBackend implements FiloWindowingBackend {
     } finally {
       if (titlePtr != nullptr) malloc.free(titlePtr);
       if (namespacePtr != nullptr) malloc.free(namespacePtr);
-      if (outputPtr != nullptr) malloc.free(outputPtr);
       calloc.free(requestPtr);
       calloc.free(handlePtr);
     }
@@ -403,7 +419,7 @@ class FiloNativeBackend implements FiloWindowingBackend {
       throw const FiloWindowingException('observe failed: unknown view');
     }
 
-    final callbacks = _Observer(this, viewId, observer);
+    final callbacks = _WindowObserver(this, viewId, observer);
     try {
       _check(
         _observe(
@@ -428,6 +444,11 @@ class FiloNativeBackend implements FiloWindowingBackend {
   }
 
   @override
+  void observeOutputs(FiloOutputObserver? observer) {
+    _outputObserver.observer = observer;
+  }
+
+  @override
   void destroyWindow(int viewId) {
     _check(_destroy(viewId), 'destroyWindow');
   }
@@ -444,10 +465,7 @@ class FiloNativeBackend implements FiloWindowingBackend {
 
   @override
   void setSize(int viewId, Size size) {
-    _check(
-      _setSize(viewId, _dimension(size.width), _dimension(size.height)),
-      'setSize',
-    );
+    _check(_setSize(viewId, _dimension(size.width), _dimension(size.height)), 'setSize');
   }
 
   @override
@@ -490,11 +508,7 @@ class FiloNativeBackend implements FiloWindowingBackend {
   }
 
   @override
-  void updatePosition(
-    int viewId, {
-    Rect? anchorRect,
-    WindowPositioner? positioner,
-  }) {
+  void updatePosition(int viewId, {Rect? anchorRect, WindowPositioner? positioner}) {
     final record = _windows[viewId];
     if (record == null) return;
 
@@ -503,13 +517,8 @@ class FiloNativeBackend implements FiloWindowingBackend {
       current = current.copyWith(
         anchor: FiloPositionerAnchor.values[positioner.parentAnchor.index],
         gravity: FiloPositionerGravity.values[positioner.childAnchor.index],
-        constrainsAdjustments: _constraintAdjustment(
-          positioner.constraintAdjustment,
-        ),
-        offset: FiloOffset(
-          positioner.offset.dx.round(),
-          positioner.offset.dy.round(),
-        ),
+        constrainsAdjustments: _constraintAdjustment(positioner.constraintAdjustment),
+        offset: FiloOffset(positioner.offset.dx.round(), positioner.offset.dy.round()),
       );
     }
     if (anchorRect != null) {
@@ -545,11 +554,7 @@ class FiloNativeBackend implements FiloWindowingBackend {
   }
 
   @override
-  void setBackgroundEffect(
-    int viewId,
-    FiloRect region,
-    FiloBackgroundEffect effect,
-  ) {
+  void setBackgroundEffect(int viewId, FiloRect region, FiloBackgroundEffect effect) {
     if (region.width <= 0 || region.height <= 0) {
       throw const FiloWindowingException(
         'setBackgroundEffect failed: the region must be finite and non-empty',
@@ -563,10 +568,7 @@ class FiloNativeBackend implements FiloWindowingBackend {
       ref.y = region.y.clamp(_int32Min, _int32Max);
       ref.width = region.width.clamp(_int32Min, _int32Max);
       ref.height = region.height.clamp(_int32Min, _int32Max);
-      _check(
-        _setBackgroundEffect(viewId, effect.value, ptr),
-        'setBackgroundEffect',
-      );
+      _check(_setBackgroundEffect(viewId, effect.value, ptr), 'setBackgroundEffect');
     } finally {
       calloc.free(ptr);
     }
@@ -581,27 +583,7 @@ class FiloNativeBackend implements FiloWindowingBackend {
   bool get isBackgroundEffectAvailable => _backgroundEffectAvailable() != 0;
 
   @override
-  List<FiloOutput> get outputs {
-    final count = _outputs(nullptr, 0);
-    if (count == 0) return const <FiloOutput>[];
-
-    final infos = calloc<_OutputInfo>(count);
-    try {
-      final written = _outputs(infos, count);
-      final length = written < count ? written : count;
-      return List<FiloOutput>.generate(length, (index) {
-        final info = infos[index];
-        return FiloOutput(
-          id: info.id.toDartString(),
-          description: info.description == nullptr
-              ? null
-              : info.description.toDartString(),
-        );
-      }, growable: false);
-    } finally {
-      calloc.free(infos);
-    }
-  }
+  late List<FiloOutput> outputs;
 
   void _forget(int viewId) {
     final record = _windows.remove(viewId);
@@ -613,12 +595,12 @@ class _WindowRecord {
   _WindowRecord({required this.positioner});
 
   FiloPositioner positioner;
-  _Observer? observer;
+  _WindowObserver? observer;
 }
 
 /// Keeps the Dart callbacks alive for the lifetime of one window.
-class _Observer {
-  _Observer(FiloNativeBackend backend, int viewId, FiloWindowObserver observer)
+class _WindowObserver {
+  _WindowObserver(FiloNativeBackend backend, int viewId, FiloWindowObserver observer)
     : _onConfigure = NativeCallable<Void Function(Int32, Int32)>.isolateLocal((
         int width,
         int height,
@@ -628,20 +610,13 @@ class _Observer {
       _onState = NativeCallable<Void Function(Uint32)>.isolateLocal((int bits) {
         observer.onStateChanged?.call(bits);
       }),
-      _onCapabilities = NativeCallable<Void Function(Uint32)>.isolateLocal((
-        int bits,
-      ) {
+      _onCapabilities = NativeCallable<Void Function(Uint32)>.isolateLocal((int bits) {
         observer.onCapabilitiesChanged?.call(bits);
       }),
-      _onTitle = NativeCallable<Void Function(Pointer<Utf8>)>.isolateLocal((
-        Pointer<Utf8> title,
-      ) {
+      _onTitle = NativeCallable<Void Function(Pointer<Utf8>)>.isolateLocal((Pointer<Utf8> title) {
         observer.onTitleChanged?.call(title.toDartString());
       }),
-      _onMoved = NativeCallable<Void Function(Int32, Int32)>.isolateLocal((
-        int x,
-        int y,
-      ) {
+      _onMoved = NativeCallable<Void Function(Int32, Int32)>.isolateLocal((int x, int y) {
         observer.onMoved?.call(Offset(x.toDouble(), y.toDouble()));
       }),
       _onClose = NativeCallable<Void Function()>.isolateLocal(() {
@@ -676,6 +651,59 @@ class _Observer {
   }
 }
 
+class _OutputObserver {
+  FiloOutputObserver? observer;
+  final void Function(FiloOutput output) onAdd;
+  final void Function(int id) onRemove;
+  final void Function(FiloOutput output) onUpdate;
+
+  _OutputObserver({
+    required this.onAdd,
+    required this.onRemove,
+    required this.onUpdate,
+  }) {
+    _onOutputEvent = NativeCallable<Void Function(Pointer<_FiloOutputEvent>)>.isolateLocal((
+           Pointer<_FiloOutputEvent> event,
+         ) {
+           switch (event.ref.type) {
+             // add
+             case 0:
+               final add = event.ref.event.add.ref;
+               final output = FiloOutput(
+                 id: add.id,
+                 name: add.name == nullptr ? null : add.name.toDartString(),
+                 description: add.description == nullptr ? null : add.description.toDartString(),
+               );
+               onAdd(output);
+               observer?.onAdd?.call(output);
+             // remove
+             case 1:
+               final remove = event.ref.event.remove;
+               onRemove(remove);
+               observer?.onRemove?.call(remove);
+             // update
+             case 2:
+               final update = event.ref.event.update.ref;
+               final output = FiloOutput(
+                 id: update.id,
+                 name: update.name == nullptr ? null : update.name.toDartString(),
+                 description: update.description == nullptr
+                     ? null
+                     : update.description.toDartString(),
+               );
+               onUpdate(output);
+               observer?.onUpdate?.call(output);
+           }
+         });
+  }
+
+  late final NativeCallable<Void Function(Pointer<_FiloOutputEvent>)> _onOutputEvent;
+
+  void destroy() {
+    _onOutputEvent.close();
+  }
+}
+
 //------------------------------------------------------------------------------
 // Conversion helpers
 //------------------------------------------------------------------------------
@@ -699,7 +727,7 @@ void _writeLayerSurface(
   _LayerSurface out,
   FiloLayerSurface? layer,
   Pointer<Utf8> namespace,
-  Pointer<Utf8> output,
+  int? output,
 ) {
   if (layer == null) {
     out.layer = 0;
@@ -710,7 +738,7 @@ void _writeLayerSurface(
     out.marginRight = 0;
     out.marginBottom = 0;
     out.marginLeft = 0;
-    out.output = nullptr;
+    out.output = 0;
     out.namespace = nullptr;
     out.acceptsInput = 1;
     return;
@@ -724,15 +752,16 @@ void _writeLayerSurface(
   out.marginRight = layer.margin.right;
   out.marginBottom = layer.margin.bottom;
   out.marginLeft = layer.margin.left;
-  out.output = output;
+  if (output != null && output > 0) {
+    out.output = output;
+  } else {
+    out.output = 0;
+  }
   out.namespace = namespace;
   out.acceptsInput = layer.acceptsInput ? 1 : 0;
 }
 
-void _writeLayerSurfaceUpdate(
-  _LayerSurfaceUpdate out,
-  FiloLayerSurfaceUpdate update,
-) {
+void _writeLayerSurfaceUpdate(_LayerSurfaceUpdate out, FiloLayerSurfaceUpdate update) {
   out.fields = 0;
   out.layer = 0;
   out.anchor = 0;
@@ -775,10 +804,7 @@ void _writeLayerSurfaceUpdate(
 
 FiloPositioner _defaultPositioner(Size? size) {
   return FiloPositioner(
-    size: FiloSize(
-      _atLeastOne(size?.width.round() ?? 1),
-      _atLeastOne(size?.height.round() ?? 1),
-    ),
+    size: FiloSize(_atLeastOne(size?.width.round() ?? 1), _atLeastOne(size?.height.round() ?? 1)),
     anchorRect: FiloRect(x: 0, y: 0, width: 1, height: 1),
   );
 }

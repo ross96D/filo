@@ -49,6 +49,19 @@ class FiloWindowObserver {
   final void Function()? onDestroy;
 }
 
+class FiloOutputObserver {
+  const FiloOutputObserver({this.onAdd, this.onRemove, this.onUpdate});
+
+  /// Callback when a new output is added
+  final void Function(FiloOutput output)? onAdd;
+
+  /// Callback when an output is removed
+  final void Function(int id)? onRemove;
+
+  /// Callback when an output is updated, for example when the name and description are added
+  final void Function(FiloOutput output)? onUpdate;
+}
+
 /// The synchronous native boundary of the windowing implementation.
 ///
 /// The embedder supplies an implementation (see [FiloNativeBackend]). Creating
@@ -63,6 +76,8 @@ abstract interface class FiloWindowingBackend {
   ///
   /// Call this before the UI task returns so no earlier callback is missed.
   void observe(int viewId, FiloWindowObserver observer);
+
+  void observeOutputs(FiloOutputObserver? observer);
 
   /// Destroy a window. Idempotent; the actual teardown is asynchronous and is
   /// reported to [FiloWindowObserver.onDestroy].
@@ -110,10 +125,7 @@ abstract interface class FiloWindowingBackend {
   /// capability.
   bool get isBackgroundEffectAvailable;
 
-  /// A snapshot of the outputs currently advertised by the compositor.
-  ///
-  /// An output's [FiloOutput.id] is stable while the compositor keeps the same
-  /// connector, so it can be stored and used again after an unplug/replug.
+  /// The outputs currently advertised by the compositor.
   List<FiloOutput> get outputs;
 
   /// Set the native parent, or detach it when [parentViewId] is -1.

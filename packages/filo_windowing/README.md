@@ -135,8 +135,7 @@ runWidget(
 Sizes follow the protocol: a zero dimension is only valid when the surface is
 anchored to both opposite edges, in which case the compositor chooses it. A
 null `size` sizes the surface to its content by default (`sizedToContent`).
-`FiloLayerSurface.output` selects an output by its stable id (the connector
-name, such as `DP-1`), or null to let the compositor choose. `owner.outputs`
+`FiloLayerSurface.output` selects an output by its id, or 0 to let the compositor choose. `owner.outputs`
 lists the currently connected outputs. `FiloLayerSurface.acceptsInput` defaults
 to true; set it to false for a wallpaper or overlay that should let pointer input
 reach the desktop. The output and namespace are fixed at creation; the other
@@ -252,19 +251,19 @@ the embedder.
 
 ## API
 
-| Type | Purpose |
-| --- | --- |
-| `FiloWindowingOwner` | The `WindowingOwner` implementation |
-| `installFiloWindowing` | Creates, enables, and installs the owner |
-| `FiloWindowingBackend` | Synchronous native bridge |
-| `FiloWindowRequest` / `FiloWindowHandle` | Create request and initial state |
-| `FiloWindowObserver` | Synchronous per-window callbacks |
-| `FiloPositioner` and related types | Backend-facing positioner values |
-| `FiloLayerSurface` | Layer, anchors, margins, exclusive zone, keyboard mode |
-| `FiloBackgroundEffect` | Background effect kind (`blur`) |
-| `FiloLayerWindowController` | Controller for a wlr-layer-shell window |
-| `FiloLayerWindow` | Widget that renders a layer window |
-| `FiloWindowingException` | Backend operation failure |
+| Type                                     | Purpose                                                |
+| ---------------------------------------- | ------------------------------------------------------ |
+| `FiloWindowingOwner`                     | The `WindowingOwner` implementation                    |
+| `installFiloWindowing`                   | Creates, enables, and installs the owner               |
+| `FiloWindowingBackend`                   | Synchronous native bridge                              |
+| `FiloWindowRequest` / `FiloWindowHandle` | Create request and initial state                       |
+| `FiloWindowObserver`                     | Synchronous per-window callbacks                       |
+| `FiloPositioner` and related types       | Backend-facing positioner values                       |
+| `FiloLayerSurface`                       | Layer, anchors, margins, exclusive zone, keyboard mode |
+| `FiloBackgroundEffect`                   | Background effect kind (`blur`)                        |
+| `FiloLayerWindowController`              | Controller for a wlr-layer-shell window                |
+| `FiloLayerWindow`                        | Widget that renders a layer window                     |
+| `FiloWindowingException`                 | Backend operation failure                              |
 
 ## Development
 

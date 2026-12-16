@@ -323,10 +323,9 @@ pub const Window = struct {
             layer.state.accepts_input = if (update.accepts_input != 0) 1 else 0;
         }
 
-        // Namespace and output are creation-only and their pointers are only
+        // Namespace id creation-only and his pointer is only
         // valid during the call that supplied them.
         layer.state.namespace = null;
-        layer.state.output = null;
     }
 
     fn writeLayerSurface(self: *Window, state: windowing.LayerSurface) !void {
@@ -357,10 +356,9 @@ pub const Window = struct {
         layer.layer_surface.setKeyboardInteractivity(interactivity);
 
         layer.state = state;
-        // Namespace and output are creation-only and their pointers are only
+        // Namespace is creation-only and his pointer is only
         // valid during the call that supplied them.
         layer.state.namespace = null;
-        layer.state.output = null;
     }
 
     /// Change the layer surface's requested size. The compositor may ignore it

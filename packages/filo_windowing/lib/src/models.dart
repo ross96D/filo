@@ -230,14 +230,15 @@ class FiloInsets {
 
 /// A compositor output that a layer window can be placed on.
 class FiloOutput {
-  const FiloOutput({required this.id, this.description});
+  const FiloOutput({required this.id, required this.name, this.description});
 
-  /// Stable output id. It is the connector name (`DP-1`, `HDMI-A-1`, ...), so
-  /// it stays the same when the output is unplugged and plugged back in.
-  final String id;
+  /// Registry name, if the output is removed this gets invalidated and using it after
+  /// may return a different output instead of missing.
+  final int id;
 
-  /// The connector name. Alias for [id].
-  String get name => id;
+  /// Connector name (`DP-1`, `HDMI-A-1`, ...), so it stays the same when the output
+  /// is unplugged and plugged back in.
+  final String? name;
 
   /// Human-readable description, when the compositor provides one.
   final String? description;
@@ -275,10 +276,8 @@ class FiloLayerSurface {
   /// Distance from the anchored edges.
   final FiloInsets margin;
 
-  /// Stable id of the output to place this surface on, or null to let the
-  /// compositor choose. This is fixed at creation; to move the surface,
-  /// destroy the controller and create a new layer window.
-  final String? output;
+  /// ID of the FiloOutput
+  final int? output;
 
   /// Non-empty role namespace, e.g. `filo-bar`.
   final String namespace;
@@ -293,7 +292,7 @@ class FiloLayerSurface {
     int? exclusiveZone,
     FiloLayerKeyboardInteractivity? keyboardInteractivity,
     FiloInsets? margin,
-    String? output,
+    int? output,
     String? namespace,
     bool? acceptsInput,
   }) {
