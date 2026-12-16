@@ -265,6 +265,7 @@ pub const Runtime = struct {
 
         self.inp = try input.Input.init(eng, &self.ti);
         errdefer self.inp.deinit();
+        self.inp.setLoop(&self.loop);
         self.inp.setViewResolver(&self.app, app_mod.viewForSurface);
         self.inp.setScaleResolver(&self.app, app_mod.viewScaleForSurface);
         try conn.bindSeat(&self.app.ctx, &self.inp);

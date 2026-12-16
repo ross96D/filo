@@ -2,6 +2,8 @@ const std = @import("std");
 
 const c = @import("flutter");
 const xkb = @import("xkb");
+const zio = @import("zio");
+const ev = zio.ev;
 const wayland = @import("wayland");
 const wl = wayland.client.wl;
 const engine = @import("engine.zig");
@@ -53,6 +55,18 @@ pub const Input = struct {
     resolve_ratio_ctx: ?*anyopaque = null,
     resolve_ratio_fn: ?*const fn (?*anyopaque, *wl.Surface) f64 = null,
 
+    loop: ?*ev.Loop = null,
+    repeat_rate: u32 = 0,
+    repeat_delay_ms: u32 = 0,
+    repeat_keycode: ?u32 = null,
+    repeat_plain_keysym: u32 = 0,
+    repeat_plain_codepoint: u32 = 0,
+    repeat_base_time_ms: u32 = 0,
+    repeat_timer_started_ms: u64 = 0,
+    repeat_timer_armed: bool = false,
+    repeat_started: bool = false,
+    timer: ev.Timer = .init(.none),
+
     pub fn init(eng: *engine.Engine, ti: *text_input.TextInput) !Input {
         const ctx = xkb.xkb_context_new(CONTEXT_NO_FLAGS) orelse return error.XkbContextFailed;
         return .{
@@ -93,6 +107,14 @@ pub const Input = struct {
         self.resolve_ratio_fn = resolve;
     }
 
+    /// Give the input handler the loop that drives key repeat. Call once,
+    /// after the `Input` has its final address.
+    pub fn setLoop(self: *Input, loop: *ev.Loop) void {
+        self.loop = loop;
+        self.timer.c.userdata = self;
+        self.timer.c.callback = onRepeatTimeout;
+    }
+
     fn pointerRatio(self: *const Input) f64 {
         const surface = self.pointer_surface orelse return 1.0;
         const resolve = self.resolve_ratio_fn orelse return 1.0;
@@ -114,6 +136,7 @@ pub const Input = struct {
     }
 
     pub fn deinit(self: *Input) void {
+        self.clearRepeatTimer();
         if (self.state) |s| xkb.xkb_state_unref(s);
         if (self.keymap) |k| xkb.xkb_keymap_unref(k);
         if (self.xkb_ctx) |ctx| xkb.xkb_context_unref(ctx);
@@ -136,6 +159,7 @@ pub const Input = struct {
     /// The seat's keyboard left the surface: the view no longer has platform
     /// focus.
     pub fn keyboardLeave(self: *Input) void {
+        self.stopRepeat();
         const view_id = self.focused_view orelse return;
         self.focused_view = null;
         self.eng.sendViewFocusEvent(view_id, .unfocused, .none);
@@ -143,6 +167,7 @@ pub const Input = struct {
 
     /// Install a new keymap from the raw XKB text provided by wl_keyboard.keymap.
     pub fn setKeymapFromBuffer(self: *Input, buffer: []const u8) void {
+        self.stopRepeat();
         if (self.state) |s| xkb.xkb_state_unref(s);
         if (self.keymap) |k| xkb.xkb_keymap_unref(k);
         self.keymap = xkb.xkb_keymap_new_from_buffer(
@@ -163,39 +188,123 @@ pub const Input = struct {
         _ = xkb.xkb_state_update_mask(state, depressed, latched, locked, 0, 0, group);
     }
 
-    // TODO: this is not spec compliant with the flutter protocol and do not handle repeat events
-    //
-    //  * Each key press sequence shall consist of one key down event (`kind` being
-    //    `kFlutterKeyEventTypeDown`), zero or more repeat events, and one key up
-    //    event, representing a physical key button being pressed, held, and
-    //    released.
-    //  * All events throughout a key press sequence shall have the same `physical`
-    //    and `logical`. Having different `character`s is allowed.
-    pub fn handleKey(self: *Input, keycode: u32, pressed: bool, time_ms: u32) void {
+    pub fn setKeyRepeat(self: *Input, rate: i32, delay_ms: i32) void {
+        self.repeat_rate = if (rate > 0) @intCast(rate) else 0;
+        self.repeat_delay_ms = if (delay_ms > 0) @intCast(delay_ms) else 0;
+
+        if (self.repeat_rate == 0) {
+            self.clearRepeatTimer();
+            self.repeat_started = false;
+            return;
+        }
+        if (self.repeat_keycode == null) return;
+
+        self.clearRepeatTimer();
+        self.armRepeatTimer(if (self.repeat_started)
+            repeatIntervalNs(self.repeat_rate)
+        else
+            delayNs(self.repeat_delay_ms));
+    }
+
+    pub fn handleKey(self: *Input, keycode: u32, action: keyboard.Action, time_ms: u32) void {
         const state = self.state orelse return;
         const keymap = self.keymap orelse return;
 
-        _ = xkb.xkb_state_update_key(state, keycode, if (pressed) KEY_DOWN else KEY_UP);
+        switch (action) {
+            .down => _ = xkb.xkb_state_update_key(state, keycode, KEY_DOWN),
+            .up => _ = xkb.xkb_state_update_key(state, keycode, KEY_UP),
+            .repeat => {},
+        }
 
         var plain_keysym: u32 = 0;
-        var syms: [*c]const xkb.xkb_keysym_t = null;
-        if (xkb.xkb_keymap_key_get_syms_by_level(keymap, keycode, 0, 0, &syms) > 0 and syms != null) {
-            plain_keysym = syms[0];
+        var plain_codepoint: u32 = 0;
+        if (action != .repeat and
+            !(action == .up and self.repeat_keycode == keycode))
+        {
+            var syms: [*c]const xkb.xkb_keysym_t = null;
+            if (xkb.xkb_keymap_key_get_syms_by_level(keymap, keycode, 0, 0, &syms) > 0 and syms != null) {
+                plain_keysym = syms[0];
+            }
+            plain_codepoint = @intCast(xkb.xkb_keysym_to_utf32(plain_keysym));
+        } else {
+            plain_keysym = self.repeat_plain_keysym;
+            plain_codepoint = self.repeat_plain_codepoint;
         }
 
         const codepoint = xkb.xkb_state_key_get_utf32(state, keycode);
-        if (pressed) self.text_input.handleKey(plain_keysym, codepoint, true);
+        if (action != .up) self.text_input.handleKey(plain_keysym, codepoint, action);
 
         keyboard.send(self.eng, .{
             .keycode = keycode,
-            .pressed = pressed,
+            .action = action,
             .time_ms = time_ms,
             .plain_keysym = plain_keysym,
             .keysym = xkb.xkb_state_key_get_one_sym(state, keycode),
             .codepoint = codepoint,
-            .plain_codepoint = xkb.xkb_keysym_to_utf32(plain_keysym),
+            .plain_codepoint = plain_codepoint,
             .modifiers = modifierMask(state),
         });
+
+        switch (action) {
+            .down => {
+                self.repeat_plain_keysym = plain_keysym;
+                self.repeat_plain_codepoint = plain_codepoint;
+                self.repeat_keycode = keycode;
+                self.repeat_base_time_ms = time_ms;
+                self.repeat_timer_started_ms = monotonicMs();
+                self.repeat_started = false;
+                self.clearRepeatTimer();
+                if (self.repeat_rate != 0) {
+                    self.armRepeatTimer(delayNs(self.repeat_delay_ms));
+                }
+            },
+            .up => {
+                if (self.repeat_keycode == keycode) self.stopRepeat();
+            },
+            .repeat => {},
+        }
+    }
+
+    fn armRepeatTimer(self: *Input, delay_ns: u64) void {
+        const loop = self.loop orelse return;
+        loop.setTimer(&self.timer, .{
+            .duration = .fromNanoseconds(delay_ns),
+        });
+        self.repeat_timer_armed = true;
+    }
+
+    fn clearRepeatTimer(self: *Input) void {
+        if (!self.repeat_timer_armed) return;
+        self.repeat_timer_armed = false;
+        if (self.loop) |loop| _ = loop.clearTimer(&self.timer);
+    }
+
+    fn stopRepeat(self: *Input) void {
+        self.clearRepeatTimer();
+        self.repeat_keycode = null;
+        self.repeat_started = false;
+    }
+
+    /// The repeat timestamp stays in the same clock and base as the key down
+    /// that started the sequence, even though the timer uses the local
+    /// monotonic clock.
+    fn repeatTimeMs(self: *const Input) u32 {
+        const elapsed = monotonicMs() - self.repeat_timer_started_ms;
+        return self.repeat_base_time_ms +% @as(u32, @truncate(elapsed));
+    }
+
+    fn onRepeatTimeout(_: *ev.Loop, completion: *ev.Completion) void {
+        const self: *Input = @ptrCast(@alignCast(completion.userdata.?));
+        self.repeat_timer_armed = false;
+
+        const keycode = self.repeat_keycode orelse return;
+        if (self.repeat_rate == 0) return;
+
+        self.repeat_started = true;
+        self.handleKey(keycode, .repeat, self.repeatTimeMs());
+        if (self.repeat_keycode == keycode) {
+            self.armRepeatTimer(repeatIntervalNs(self.repeat_rate));
+        }
     }
 
     pub fn pointerEnter(self: *Input, surface: ?*wl.Surface, x: f64, y: f64) void {
@@ -281,6 +390,22 @@ pub const Input = struct {
         self.eng.sendPointerEvent(&event);
     }
 };
+
+fn delayNs(delay_ms: u32) u64 {
+    return @as(u64, delay_ms) * std.time.ns_per_ms;
+}
+
+fn repeatIntervalNs(rate: u32) u64 {
+    if (rate == 0) return 0;
+    return @max(std.time.ns_per_ms, std.time.ns_per_s / @as(u64, rate));
+}
+
+fn monotonicMs() u64 {
+    var ts: std.os.linux.timespec = undefined;
+    _ = std.os.linux.clock_gettime(.MONOTONIC, &ts);
+    return @as(u64, @intCast(ts.sec)) * std.time.ms_per_s +
+        @as(u64, @intCast(ts.nsec)) / std.time.ns_per_ms;
+}
 
 const TestHarness = struct {
     captured: std.ArrayListUnmanaged(c.FlutterPointerEvent) = .empty,

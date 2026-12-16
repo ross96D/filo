@@ -796,12 +796,14 @@ pub const Connection = struct {
             .key => |k| {
                 if (self.clipboard) |clip| clip.updateSerial(k.serial);
                 self.last_serial = k.serial;
-                inp.handleKey(k.key + 8, k.state == .pressed, k.time);
+                inp.handleKey(k.key + 8, if (k.state == .pressed) .down else .up, k.time);
+            },
+            .repeat_info => |info| {
+                inp.setKeyRepeat(info.rate, info.delay);
             },
             .modifiers => |m| {
                 inp.updateModifiers(m.mods_depressed, m.mods_latched, m.mods_locked, m.group);
             },
-            else => {},
         }
     }
 };

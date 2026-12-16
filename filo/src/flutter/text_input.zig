@@ -4,6 +4,7 @@ const c = @import("flutter");
 const xkb = @import("xkb");
 const engine = @import("../engine.zig");
 const channels = @import("channels.zig");
+const keyboard = @import("keyboard.zig");
 const codec = @import("codec.zig");
 const table = @import("table.zig");
 const types = @import("types/text_input.zig");
@@ -208,13 +209,13 @@ pub const TextInput = struct {
         self.selection = value.selection;
     }
 
-    /// Feed a key press to the active text input client.
-    pub fn handleKey(self: *TextInput, keysym: u32, codepoint: u32, pressed: bool) void {
-        if (!pressed or !self.has_client or self.read_only) return;
+    /// Feed a key event to the active text input client.
+    pub fn handleKey(self: *TextInput, keysym: u32, codepoint: u32, action: keyboard.Action) void {
+        if (action == .up or !self.has_client or self.read_only) return;
 
         if (keysym == KEY_RETURN or keysym == KEY_KP_ENTER or keysym == KEY_ISO_ENTER) {
             if (self.multiline()) self.insertBytes("\n");
-            self.performAction();
+            if (action == .down) self.performAction();
             return;
         }
 
@@ -342,7 +343,7 @@ test "setClient, insert, and enter" {
     testReset();
 
     // A printable key inserts at the caret and reports the new editing state.
-    ti.handleKey('a', 'a', true);
+    ti.handleKey('a', 'a', .down);
     try testing.expectEqualStrings(
         "{\"method\":\"TextInputClient.updateEditingState\",\"args\":[42," ++
             "{\"text\":\"a\",\"selectionBase\":1,\"selectionExtent\":1," ++
@@ -353,7 +354,7 @@ test "setClient, insert, and enter" {
 
     // Enter on a non-multiline field performs the action instead of inserting.
     testReset();
-    ti.handleKey(@intCast(xkb.XKB_KEY_Return), 0, true);
+    ti.handleKey(@intCast(xkb.XKB_KEY_Return), 0, .down);
     try testing.expectEqualStrings(
         "{\"method\":\"TextInputClient.performAction\",\"args\":[42,\"TextInputAction.done\"]}",
         testSent(),
@@ -372,7 +373,7 @@ test "quote is escaped and selection is replaced" {
     feed(&ti, "{\"method\":\"TextInput.setEditingState\",\"args\":{\"text\":\"hello\",\"selectionBase\":0,\"selectionExtent\":5}}");
 
     testReset();
-    ti.handleKey('"', '"', true);
+    ti.handleKey('"', '"', .down);
     try testing.expectEqualStrings(
         "{\"method\":\"TextInputClient.updateEditingState\",\"args\":[7," ++
             "{\"text\":\"\\\"\",\"selectionBase\":1,\"selectionExtent\":1," ++
@@ -400,7 +401,7 @@ test "multiline enter inserts a newline, updateConfig applies, read-only ignores
 
     // A multiline field inserts the newline *and* performs the action.
     testReset();
-    ti.handleKey(@intCast(xkb.XKB_KEY_Return), 0, true);
+    ti.handleKey(@intCast(xkb.XKB_KEY_Return), 0, .down);
     try testing.expectEqualStrings(
         "{\"method\":\"TextInputClient.updateEditingState\",\"args\":[1," ++
             "{\"text\":\"\\n\",\"selectionBase\":1,\"selectionExtent\":1," ++
@@ -422,7 +423,7 @@ test "multiline enter inserts a newline, updateConfig applies, read-only ignores
     try testing.expectEqual(types.TextInputAction.done, ti.input_action);
 
     testReset();
-    ti.handleKey('b', 'b', true);
+    ti.handleKey('b', 'b', .down);
     try testing.expectEqualStrings("", testSent());
 
     // A config that does not decode is reported, and changes nothing.
@@ -436,6 +437,35 @@ test "multiline enter inserts a newline, updateConfig applies, read-only ignores
     feed(&ti, "{\"method\":\"TextInput.clearClient\"}");
     try testing.expect(!ti.has_client);
     try testing.expectEqual(@as(usize, 0), ti.text.items.len);
+}
+
+test "repeat inserts text without repeating the enter action" {
+    const testing = std.testing;
+    testReset();
+
+    var eng = testEngine();
+    var ti = TextInput.init(testing.allocator, &eng);
+    defer ti.deinit();
+
+    feed(
+        &ti,
+        "{\"method\":\"TextInput.setClient\",\"args\":[3," ++
+            "{\"inputType\":{\"name\":\"TextInputType.text\"},\"inputAction\":\"TextInputAction.done\"}]}",
+    );
+
+    testReset();
+    ti.handleKey('a', 'a', .repeat);
+    try testing.expectEqualStrings(
+        "{\"method\":\"TextInputClient.updateEditingState\",\"args\":[3," ++
+            "{\"text\":\"a\",\"selectionBase\":1,\"selectionExtent\":1," ++
+            "\"selectionAffinity\":\"TextAffinity.downstream\",\"selectionIsDirectional\":false," ++
+            "\"composingBase\":-1,\"composingExtent\":-1}]}",
+        testSent(),
+    );
+
+    testReset();
+    ti.handleKey(@intCast(xkb.XKB_KEY_Return), 0, .repeat);
+    try testing.expectEqualStrings("", testSent());
 }
 
 test "an unknown method is reported as unimplemented" {
