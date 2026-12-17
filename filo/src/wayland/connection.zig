@@ -796,7 +796,7 @@ pub const Connection = struct {
             .key => |k| {
                 if (self.clipboard) |clip| clip.updateSerial(k.serial);
                 self.last_serial = k.serial;
-                inp.handleKey(k.key + 8, if (k.state == .pressed) .down else .up, k.time);
+                inp.handleKey(k.key + 8, if (k.state == .pressed) .down else .up, k.time, false);
             },
             .repeat_info => |info| {
                 inp.setKeyRepeat(info.rate, info.delay);

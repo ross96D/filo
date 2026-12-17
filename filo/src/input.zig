@@ -16,6 +16,8 @@ const KEYMAP_FORMAT_TEXT_V1: xkb.enum_xkb_keymap_format = @intCast(xkb.XKB_KEYMA
 const KEYMAP_COMPILE_NO_FLAGS: xkb.enum_xkb_keymap_compile_flags = @intCast(xkb.XKB_KEYMAP_COMPILE_NO_FLAGS);
 const KEY_DOWN: xkb.enum_xkb_key_direction = @intCast(xkb.XKB_KEY_DOWN);
 const KEY_UP: xkb.enum_xkb_key_direction = @intCast(xkb.XKB_KEY_UP);
+/// 16 because 16 * 4 is 64 which is the size of the cache line
+const MAX_PRESSED_KEYS = 16;
 
 /// Build a GDK-style modifier mask from the active XKB modifiers. Flutter's
 /// RawKeyEventDataLinux reads this bitmask with GdkModifierType semantics.
@@ -66,6 +68,13 @@ pub const Input = struct {
     repeat_timer_armed: bool = false,
     repeat_started: bool = false,
     timer: ev.Timer = .init(.none),
+
+    /// XKB keycodes currently held down. Wayland does not send key-ups for keys
+    /// still held when the keyboard leaves a surface, so these are released
+    /// synthetically on focus loss.
+    pressed_keys: [MAX_PRESSED_KEYS]u32 = undefined,
+    pressed_key_count: usize = 0,
+    last_key_time_ms: u32 = 0,
 
     pub fn init(eng: *engine.Engine, ti: *text_input.TextInput) !Input {
         const ctx = xkb.xkb_context_new(CONTEXT_NO_FLAGS) orelse return error.XkbContextFailed;
@@ -150,6 +159,7 @@ pub const Input = struct {
 
         if (self.focused_view) |previous| {
             if (previous == view.id) return;
+            self.releaseHeldKeys();
             self.eng.sendViewFocusEvent(previous, .unfocused, .none);
         }
         self.focused_view = view.id;
@@ -157,17 +167,50 @@ pub const Input = struct {
     }
 
     /// The seat's keyboard left the surface: the view no longer has platform
-    /// focus.
+    /// focus. Keys still held are released before the view is told it lost
+    /// focus, while the engine still routes key events to it.
     pub fn keyboardLeave(self: *Input) void {
-        self.stopRepeat();
+        self.releaseHeldKeys();
         const view_id = self.focused_view orelse return;
         self.focused_view = null;
         self.eng.sendViewFocusEvent(view_id, .unfocused, .none);
     }
 
+    /// Release every held key with a synthesized key-up, as if the compositor
+    /// had delivered the releases we will never receive after focus loss.
+    fn releaseHeldKeys(self: *Input) void {
+        self.stopRepeat();
+        while (self.pressed_key_count > 0) {
+            self.pressed_key_count -= 1;
+            const keycode = self.pressed_keys[self.pressed_key_count];
+            self.handleKey(keycode, .up, self.last_key_time_ms, true);
+        }
+    }
+
+    fn addPressedKey(self: *Input, keycode: u32) void {
+        for (self.pressed_keys[0..self.pressed_key_count]) |held| {
+            if (held == keycode) return;
+        }
+        if (self.pressed_key_count == self.pressed_keys.len) return;
+        self.pressed_keys[self.pressed_key_count] = keycode;
+        self.pressed_key_count += 1;
+    }
+
+    fn removePressedKey(self: *Input, keycode: u32) void {
+        for (self.pressed_keys[0..self.pressed_key_count], 0..) |held, index| {
+            if (held != keycode) continue;
+            const new_count = self.pressed_key_count - 1;
+            for (self.pressed_keys[index..new_count], self.pressed_keys[index + 1 .. new_count + 1]) |*slot, next| {
+                slot.* = next;
+            }
+            self.pressed_key_count = new_count;
+            return;
+        }
+    }
+
     /// Install a new keymap from the raw XKB text provided by wl_keyboard.keymap.
     pub fn setKeymapFromBuffer(self: *Input, buffer: []const u8) void {
-        self.stopRepeat();
+        self.releaseHeldKeys();
         if (self.state) |s| xkb.xkb_state_unref(s);
         if (self.keymap) |k| xkb.xkb_keymap_unref(k);
         self.keymap = xkb.xkb_keymap_new_from_buffer(
@@ -206,13 +249,20 @@ pub const Input = struct {
             delayNs(self.repeat_delay_ms));
     }
 
-    pub fn handleKey(self: *Input, keycode: u32, action: keyboard.Action, time_ms: u32) void {
+    pub fn handleKey(self: *Input, keycode: u32, action: keyboard.Action, time_ms: u32, synthesized: bool) void {
         const state = self.state orelse return;
         const keymap = self.keymap orelse return;
+        self.last_key_time_ms = time_ms;
 
         switch (action) {
-            .down => _ = xkb.xkb_state_update_key(state, keycode, KEY_DOWN),
-            .up => _ = xkb.xkb_state_update_key(state, keycode, KEY_UP),
+            .down => {
+                _ = xkb.xkb_state_update_key(state, keycode, KEY_DOWN);
+                self.addPressedKey(keycode);
+            },
+            .up => {
+                _ = xkb.xkb_state_update_key(state, keycode, KEY_UP);
+                self.removePressedKey(keycode);
+            },
             .repeat => {},
         }
 
@@ -243,6 +293,7 @@ pub const Input = struct {
             .codepoint = codepoint,
             .plain_codepoint = plain_codepoint,
             .modifiers = modifierMask(state),
+            .synthesized = synthesized,
         });
 
         switch (action) {
@@ -301,7 +352,7 @@ pub const Input = struct {
         if (self.repeat_rate == 0) return;
 
         self.repeat_started = true;
-        self.handleKey(keycode, .repeat, self.repeatTimeMs());
+        self.handleKey(keycode, .repeat, self.repeatTimeMs(), false);
         if (self.repeat_keycode == keycode) {
             self.armRepeatTimer(repeatIntervalNs(self.repeat_rate));
         }

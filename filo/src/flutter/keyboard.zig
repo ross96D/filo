@@ -25,6 +25,9 @@ pub const KeyInfo = struct {
     plain_codepoint: u32,
     /// GDK-style modifier mask.
     modifiers: u32,
+    /// True for releases the embedder fabricated because the compositor will
+    /// not deliver the real key-up (e.g. the keyboard lost focus).
+    synthesized: bool = false,
 };
 
 /// Send a key event to the framework.
@@ -50,7 +53,7 @@ fn sendKeyEvent(eng: *engine.Engine, info: KeyInfo) void {
         .physical = keycodes.HID_KEYBOARD_PAGE | keycodes.hid_by_evdev[info.keycode - 8],
         .logical = if (info.plain_keysym != 0) keycodes.keysymToLogical(info.plain_keysym) else 0,
         .character = null,
-        .synthesized = false,
+        .synthesized = info.synthesized,
         .device_type = @intCast(c.kFlutterKeyEventDeviceTypeKeyboard),
     };
 
