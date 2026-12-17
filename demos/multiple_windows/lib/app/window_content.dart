@@ -7,25 +7,26 @@
 
 import 'dart:math';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/src/widgets/_window.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'dialog_window_content.dart';
 import 'models.dart';
 import 'popup_button.dart';
 import 'rotated_wire_cube.dart';
+import 'satellite_window_content.dart';
 import 'tooltip_button.dart';
 
-class RegularWindowContent extends StatefulWidget {
-  const RegularWindowContent({super.key, required this.regularWindowController});
+class WindowContent extends StatefulWidget {
+  const WindowContent({super.key, required this.windowController});
 
-  final RegularWindowController regularWindowController;
+  final WindowController windowController;
 
   @override
-  State<RegularWindowContent> createState() => _RegularWindowContentState();
+  State<WindowContent> createState() => _WindowContentState();
 }
 
-class _RegularWindowContentState extends State<RegularWindowContent> {
+class _WindowContentState extends State<WindowContent> {
   late final Color cubeColor;
 
   static Color _generateRandomDarkColor() {
@@ -49,9 +50,8 @@ class _RegularWindowContentState extends State<RegularWindowContent> {
     final double dpr = MediaQuery.of(context).devicePixelRatio;
     final Size windowSize = WindowScope.contentSizeOf(context);
 
-    return Overlay.wrap(
-      alwaysSizeToContent: true,
-      child: IntrinsicWidth(
+    return MaterialApp(
+      home: IntrinsicWidth(
         child: Material(
           child: Column(
             mainAxisSize: .min,
@@ -70,16 +70,14 @@ class _RegularWindowContentState extends State<RegularWindowContent> {
                     Column(
                       mainAxisSize: .min,
                       children: [
-                        _WindowCreationButtons(
-                          regularWindowController: widget.regularWindowController,
-                        ),
+                        _WindowCreationButtons(windowController: widget.windowController),
                         const SizedBox(height: 20),
-                        TooltipButton(parentController: widget.regularWindowController),
+                        TooltipButton(parentController: widget.windowController),
                         const SizedBox(height: 20),
-                        PopupButton(parentController: widget.regularWindowController),
+                        PopupButton(parentController: widget.windowController),
                         const SizedBox(height: 20),
                         Text(
-                          'View #${widget.regularWindowController.rootView.viewId}\n'
+                          'View #${widget.windowController.rootView.viewId}\n'
                           'Size: ${windowSize.width.toStringAsFixed(1)}\u00D7${windowSize.height.toStringAsFixed(1)}\n'
                           'Device Pixel Ratio: $dpr',
                           textAlign: TextAlign.center,
@@ -99,11 +97,11 @@ class _RegularWindowContentState extends State<RegularWindowContent> {
 
 /// Extracted widget that depends on [WindowRegistry] so that registry changes
 /// (e.g. opening/closing windows) only rebuild these buttons, not the entire
-/// [RegularWindowContent] tree.
+/// [WindowContent] tree.
 class _WindowCreationButtons extends StatelessWidget {
-  const _WindowCreationButtons({required this.regularWindowController});
+  const _WindowCreationButtons({required this.windowController});
 
-  final RegularWindowController regularWindowController;
+  final WindowController windowController;
 
   @override
   Widget build(BuildContext context) {
@@ -116,8 +114,8 @@ class _WindowCreationButtons extends StatelessWidget {
         ElevatedButton(
           onPressed: () {
             late final WindowEntry entry;
-            final controller = RegularWindowController(
-              delegate: CallbackRegularWindowControllerDelegate(
+            final controller = WindowController(
+              delegate: CallbackWindowControllerDelegate(
                 onDestroyed: () => windowRegistry.unregister(entry),
               ),
               title: 'Regular',
@@ -126,8 +124,7 @@ class _WindowCreationButtons extends StatelessWidget {
 
             entry = WindowEntry(
               controller: controller,
-              builder: (BuildContext context) =>
-                  RegularWindowContent(regularWindowController: controller),
+              builder: (BuildContext context) => WindowContent(windowController: controller),
             );
             windowRegistry.register(entry);
           },
@@ -143,7 +140,7 @@ class _WindowCreationButtons extends StatelessWidget {
               ),
               title: 'Modal Dialog',
               size: windowSettings.dialogSize,
-              parent: regularWindowController,
+              parent: windowController,
             );
 
             entry = WindowEntry(
@@ -155,13 +152,48 @@ class _WindowCreationButtons extends StatelessWidget {
           },
           child: const Text('Create Modal Dialog'),
         ),
+        const SizedBox(height: 20),
+        ElevatedButton(
+          onPressed: () {
+            late final WindowEntry entry;
+            final SatelliteWindowController controller;
+            if (windowSettings.satelliteShrinkWrap) {
+              controller = SatelliteWindowController.shrinkWrap(
+                resizable: windowSettings.satelliteResizable,
+                delegate: CallbackSatelliteWindowControllerDelegate(
+                  onDestroyed: () => windowRegistry.unregister(entry),
+                ),
+                title: 'Satellite',
+                parent: windowController,
+                initialPositioner: windowSettings.positioner,
+              );
+            } else {
+              controller = SatelliteWindowController(
+                delegate: CallbackSatelliteWindowControllerDelegate(
+                  onDestroyed: () => windowRegistry.unregister(entry),
+                ),
+                title: 'Satellite',
+                size: windowSettings.satelliteSize,
+                parent: windowController,
+                initialPositioner: windowSettings.positioner,
+              );
+            }
+
+            entry = WindowEntry(
+              controller: controller,
+              builder: (BuildContext context) => SatelliteWindowContent(controller: controller),
+            );
+            windowRegistry.register(entry);
+          },
+          child: const Text('Create Satellite Window'),
+        ),
       ],
     );
   }
 }
 
-class CallbackRegularWindowControllerDelegate with RegularWindowControllerDelegate {
-  CallbackRegularWindowControllerDelegate({required this.onDestroyed});
+class CallbackWindowControllerDelegate with WindowControllerDelegate {
+  CallbackWindowControllerDelegate({required this.onDestroyed});
 
   @override
   void onWindowDestroyed() {

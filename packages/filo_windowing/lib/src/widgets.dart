@@ -8,7 +8,7 @@ import 'controllers.dart';
 /// A widget that renders [child] into a wlr-layer-shell window.
 ///
 /// Layer windows are a Filo extension to Flutter's windowing API, so this
-/// widget complements [RegularWindow], [DialogWindow], [TooltipWindow] and
+/// widget complements [Window], [DialogWindow], [TooltipWindow] and
 /// [PopupWindow]. It mirrors their contract: creating the controller creates
 /// the native surface, and the caller destroys it when it is no longer needed.
 ///

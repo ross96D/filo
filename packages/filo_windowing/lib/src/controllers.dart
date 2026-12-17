@@ -165,11 +165,11 @@ mixin FiloPositionedWindowControllerMixin on FiloWindowControllerMixin {
 }
 
 /// A regular top-level window backed by the Filo embedder.
-class FiloRegularWindowController extends RegularWindowController
+class FiloWindowController extends WindowController
     with FiloWindowControllerMixin {
-  FiloRegularWindowController({
+  FiloWindowController({
     required FiloWindowingBackend backend,
-    required RegularWindowControllerDelegate delegate,
+    required WindowControllerDelegate delegate,
     required FlutterView Function(int viewId) resolveView,
     Size? size,
     BoxConstraints? constraints,
@@ -203,9 +203,9 @@ class FiloRegularWindowController extends RegularWindowController
     }
   }
 
-  final RegularWindowControllerDelegate _delegate;
+  final WindowControllerDelegate _delegate;
 
-  RegularWindowControllerDelegate get delegate => _delegate;
+  WindowControllerDelegate get delegate => _delegate;
 
   @override
   String get title => windowTitle;
@@ -269,11 +269,11 @@ class FiloRegularWindowController extends RegularWindowController
 /// By default the first layer window adopts the implicit view (id 0), just like
 /// the first regular window; set `reuseImplicitView` to false to force a new
 /// Flutter view.
-class FiloLayerWindowController extends RegularWindowController
+class FiloLayerWindowController extends WindowController
     with FiloWindowControllerMixin {
   FiloLayerWindowController({
     required FiloWindowingBackend backend,
-    required RegularWindowControllerDelegate delegate,
+    required WindowControllerDelegate delegate,
     required FlutterView Function(int viewId) resolveView,
     required FiloLayerSurface layerSurface,
     Size? size,
@@ -309,10 +309,10 @@ class FiloLayerWindowController extends RegularWindowController
     }
   }
 
-  final RegularWindowControllerDelegate _delegate;
+  final WindowControllerDelegate _delegate;
   FiloLayerSurface _layerSurface;
 
-  RegularWindowControllerDelegate get delegate => _delegate;
+  WindowControllerDelegate get delegate => _delegate;
 
   /// The layer-surface properties currently applied.
   FiloLayerSurface get layerSurface => _layerSurface;
@@ -612,7 +612,7 @@ FiloPositioner _toFiloPositioner(
 /// Background effects for controllers obtained through Flutter's factory
 /// constructors.
 ///
-/// `RegularWindowController(...)`, `DialogWindowController(...)` and the popup
+/// `WindowController(...)`, `DialogWindowController(...)` and the popup
 /// helpers return Flutter's base controller types, which do not declare the
 /// Filo-specific background-effect API. This extension forwards to the
 /// concrete controller when it is backed by a [FiloWindowingBackend].

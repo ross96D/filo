@@ -83,15 +83,15 @@ class FiloWindowingOwner implements WindowingOwner {
   }
 
   @override
-  FiloRegularWindowController createRegularWindowController({
-    required RegularWindowControllerDelegate delegate,
+  FiloWindowController createWindowController({
+    required WindowControllerDelegate delegate,
     Size? size,
     BoxConstraints? constraints,
     required bool resizable,
     String? title,
   }) {
     _ensureEnabled();
-    return FiloRegularWindowController(
+    return FiloWindowController(
       backend: backend,
       delegate: delegate,
       resolveView: resolveView,
@@ -106,12 +106,12 @@ class FiloWindowingOwner implements WindowingOwner {
   /// Creates a wlr-layer-shell window. This is not part of Flutter's
   /// `WindowingOwner` interface: layer surfaces are a Filo extension.
   ///
-  /// The controller is a [RegularWindowController] subtype so it can be passed
+  /// The controller is a [WindowController] subtype so it can be passed
   /// to [FiloLayerWindow]. When [reuseImplicitView] is true it adopts the
   /// implicit view (id 0), like the first regular window does. A layer-only
   /// embedder bootstraps that view's layer surface before startup.
   FiloLayerWindowController createLayerWindowController({
-    required RegularWindowControllerDelegate delegate,
+    required WindowControllerDelegate delegate,
     required FiloLayerSurface layerSurface,
     Size? size,
     BoxConstraints? constraints,

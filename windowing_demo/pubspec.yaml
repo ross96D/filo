@@ -4,11 +4,12 @@ publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  sdk: ^3.13.5
+  sdk: ^3.14.3
 
 dependencies:
   flutter:
     sdk: flutter
+  material_ui: ^1.1.0
   filo_windowing:
     path: ../packages/filo_windowing
 

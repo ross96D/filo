@@ -2,7 +2,7 @@
 ///
 /// This package implements Flutter's experimental `WindowingOwner` for an
 /// embedder that exposes synchronous native window creation. It targets the
-/// Flutter 3.47 windowing API (`RegularWindowController` and friends) and the
+/// Flutter 3.50 windowing API (`WindowController` and friends) and the
 /// `filo_window_*` C ABI exported by the Filo embedder.
 library;
 

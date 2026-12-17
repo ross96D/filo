@@ -27,7 +27,7 @@ void main() {
     'a regular window adopts the implicit view and forwards its request',
     () {
       final delegate = _RegularDelegate();
-      final controller = owner.createRegularWindowController(
+      final controller = owner.createWindowController(
         delegate: delegate,
         size: const Size(800, 600),
         constraints: const BoxConstraints(minWidth: 320, minHeight: 240),
@@ -52,8 +52,8 @@ void main() {
     },
   );
 
-  test('sizedToContent controllers request content sizing', () {
-    final regular = RegularWindowController.sizedToContent(
+  test('shrinkWrap controllers request content sizing', () {
+    final regular = WindowController.shrinkWrap(
       delegate: _RegularDelegate(),
       constraints: const BoxConstraints(minWidth: 120, minHeight: 80),
       resizable: false,
@@ -72,7 +72,7 @@ void main() {
     expect(regularRequest.title, 'sized');
     expect(regular.rootView, same(view));
 
-    final dialog = DialogWindowController.sizedToContent(
+    final dialog = DialogWindowController.shrinkWrap(
       delegate: _DialogDelegate(),
       resizable: true,
       title: 'sized dialog',
@@ -88,8 +88,8 @@ void main() {
     expect(dialog.rootView, same(view));
   });
 
-  test('a sizedToContent window can still request an explicit size', () {
-    final controller = RegularWindowController.sizedToContent(
+  test('a shrinkWrap window can still request an explicit size', () {
+    final controller = WindowController.shrinkWrap(
       delegate: _RegularDelegate(),
     );
     final id = backend.lastViewId!;
@@ -117,7 +117,7 @@ void main() {
 
   test('close requests call the delegate directly', () {
     final delegate = _RegularDelegate();
-    owner.createRegularWindowController(
+    owner.createWindowController(
       delegate: delegate,
       size: const Size(100, 100),
       resizable: true,
@@ -131,7 +131,7 @@ void main() {
 
   test('onDestroy calls the delegate and marks the controller destroyed', () {
     final delegate = _RegularDelegate();
-    final controller = owner.createRegularWindowController(
+    final controller = owner.createWindowController(
       delegate: delegate,
       size: const Size(100, 100),
       resizable: true,
@@ -149,7 +149,7 @@ void main() {
 
   test('destroy asks the backend and reports the async destruction', () async {
     final delegate = _RegularDelegate();
-    final controller = owner.createRegularWindowController(
+    final controller = owner.createWindowController(
       delegate: delegate,
       size: const Size(100, 100),
       resizable: true,
@@ -165,7 +165,7 @@ void main() {
 
   test('onStateChanged updates the state and notifies listeners', () {
     final delegate = _RegularDelegate();
-    final controller = owner.createRegularWindowController(
+    final controller = owner.createWindowController(
       delegate: delegate,
       size: const Size(100, 100),
       resizable: true,
@@ -185,7 +185,7 @@ void main() {
 
   test('onConfigure updates the content size and notifies listeners', () {
     final delegate = _RegularDelegate();
-    final controller = owner.createRegularWindowController(
+    final controller = owner.createWindowController(
       delegate: delegate,
       size: const Size(100, 100),
       resizable: true,
@@ -201,7 +201,7 @@ void main() {
   });
 
   test('onMoved updates a popup offset and notifies listeners', () {
-    final regular = owner.createRegularWindowController(
+    final regular = owner.createWindowController(
       delegate: _RegularDelegate(),
       size: const Size(100, 100),
       resizable: true,
@@ -225,7 +225,7 @@ void main() {
 
   test('onTitleChanged updates the title and notifies listeners', () {
     final delegate = _RegularDelegate();
-    final controller = owner.createRegularWindowController(
+    final controller = owner.createWindowController(
       delegate: delegate,
       size: const Size(100, 100),
       title: 'before',
@@ -243,7 +243,7 @@ void main() {
 
   test('setTitle updates the backend and the cached title', () {
     final delegate = _RegularDelegate();
-    final controller = owner.createRegularWindowController(
+    final controller = owner.createWindowController(
       delegate: delegate,
       size: const Size(100, 100),
       title: 'before',
@@ -261,7 +261,7 @@ void main() {
   });
 
   test('background effects go through the backend', () {
-    final controller = owner.createRegularWindowController(
+    final controller = owner.createWindowController(
       delegate: _RegularDelegate(),
       size: const Size(200, 100),
       resizable: true,
@@ -283,7 +283,7 @@ void main() {
   });
 
   test('factory-typed controllers expose background effects', () {
-    final controller = RegularWindowController(
+    final controller = WindowController(
       delegate: _RegularDelegate(),
       size: const Size(120, 80),
     );
@@ -302,7 +302,7 @@ void main() {
     backend.backgroundEffectAvailable = false;
     expect(owner.isBackgroundEffectAvailable, isFalse);
 
-    final controller = owner.createRegularWindowController(
+    final controller = owner.createWindowController(
       delegate: _RegularDelegate(),
       size: const Size(100, 100),
       resizable: true,
@@ -419,7 +419,7 @@ void main() {
   });
 
   test('a dialog is a parented toplevel', () {
-    final regular = owner.createRegularWindowController(
+    final regular = owner.createWindowController(
       delegate: _RegularDelegate(),
       size: const Size(100, 100),
       resizable: true,
@@ -445,7 +445,7 @@ void main() {
   });
 
   test('a popup maps the positioner onto the backend request', () {
-    final regular = owner.createRegularWindowController(
+    final regular = owner.createWindowController(
       delegate: _RegularDelegate(),
       size: const Size(100, 100),
       resizable: true,
@@ -492,7 +492,7 @@ void main() {
   });
 
   test('a tooltip does not request a grab', () {
-    final regular = owner.createRegularWindowController(
+    final regular = owner.createWindowController(
       delegate: _RegularDelegate(),
       size: const Size(100, 100),
       resizable: true,
@@ -512,7 +512,7 @@ void main() {
   });
 
   test('satellites are unsupported', () {
-    final regular = owner.createRegularWindowController(
+    final regular = owner.createWindowController(
       delegate: _RegularDelegate(),
       size: const Size(100, 100),
       resizable: true,
@@ -557,12 +557,12 @@ void main() {
   });
 }
 
-class _RegularDelegate with RegularWindowControllerDelegate {
+class _RegularDelegate with WindowControllerDelegate {
   int closeRequests = 0;
   int destroyed = 0;
 
   @override
-  void onWindowCloseRequested(RegularWindowController controller) {
+  void onWindowCloseRequested(WindowController controller) {
     closeRequests++;
   }
 

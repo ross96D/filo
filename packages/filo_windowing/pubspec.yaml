@@ -4,8 +4,8 @@ version: 0.1.0
 publish_to: none
 
 environment:
-  sdk: ^3.13.5
-  flutter: ">=3.47.0 <3.48.0"
+  sdk: ^3.14.3
+  flutter: ">=3.50.0 <3.51.0"
 
 dependencies:
   flutter:

@@ -2,8 +2,8 @@
 
 A Flutter `WindowingOwner` implementation for the **Filo** custom embedder.
 
-This package adapts Flutter's experimental windowing API (Flutter 3.47,
-`RegularWindowController` and friends) to an embedder that can create native
+This package adapts Flutter's experimental windowing API (Flutter 3.50,
+`WindowController` and friends) to an embedder that can create native
 windows and Flutter views **synchronously**. It ships a native backend for the
 Filo embedder's `filo_window_*` C ABI and owns the framework-side controllers,
 state, delegates, and observer callbacks. A different embedder can inject its own
@@ -11,18 +11,18 @@ state, delegates, and observer callbacks. A different embedder can inject its ow
 
 > **Experimental.** Flutter's windowing API is marked `@internal`, lives in
 > `package:flutter/src/widgets/_window.dart`, and can change in any Flutter
-> release. This package is pinned to the Flutter 3.47 API generation.
+> release. This package is pinned to the Flutter 3.50 API generation.
 
 ## Requirements
 
-- Flutter `>=3.47.0 <3.48.0`
+- Flutter `>=3.50.0 <3.51.0`
 - An embedder backend that implements `FiloWindowingBackend`
 - `FiloWindowingBackend.createWindow` must return only after the corresponding
   `FlutterView` is registered in `PlatformDispatcher.views`
 
 ## Enabling windowing
 
-Flutter 3.47 ships the windowing code but its stable tool does not expose
+Flutter 3.50 ships the windowing code but its stable tool does not expose
 `--enable-windowing`. `installFiloWindowing` sets the framework runtime flag
 directly, which is appropriate for a custom embedder that owns the platform.
 
@@ -52,8 +52,8 @@ void main() {
   installFiloWindowing();
 
   runWidget(
-    RegularWindow(
-      controller: RegularWindowController(
+    Window(
+      controller: WindowController(
         size: const Size(800, 600),
         title: 'Filo',
       ),
@@ -72,7 +72,7 @@ renders into the implicit view separately.
 
 The regular, dialog, tooltip, and popup controller types are implemented:
 
-- `RegularWindowController`
+- `WindowController`
 - `DialogWindowController`
 - `TooltipWindowController`
 - `PopupWindowController`
@@ -84,8 +84,8 @@ cannot be honoured on Wayland.
 
 ### Size to content
 
-`RegularWindowController.sizedToContent` and
-`DialogWindowController.sizedToContent` are supported. The window is initially
+`WindowController.shrinkWrap` and
+`DialogWindowController.shrinkWrap` are supported. The window is initially
 sized from the frame Flutter renders, subject to the given constraints. A
 non-resizable window keeps following later content changes; a resizable window
 only uses its content for the initial size, after which the user controls the
@@ -98,7 +98,7 @@ A layer window is a `zwlr_layer_shell_v1` surface: a bar, wallpaper, overlay, or
 notification panel that the compositor places on an output according to its
 layer, anchors, margins, and exclusive zone. Flutter's windowing API has no
 layer type, so this package adds `FiloLayerWindowController` (a
-`RegularWindowController` subtype) and the `FiloLayerWindow` widget. Construct
+`WindowController` subtype) and the `FiloLayerWindow` widget. Construct
 the controller through `FiloWindowingOwner.createLayerWindowController`; it does
 not adopt the implicit view.
 

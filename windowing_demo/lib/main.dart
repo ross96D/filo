@@ -3,16 +3,16 @@
 import 'dart:io';
 
 import 'package:filo_windowing/filo_windowing.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/src/widgets/_window.dart';
 import 'package:flutter/src/widgets/_window_positioner.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   final owner = installFiloWindowing();
   runWidget(WindowHost(owner: owner));
 }
 
-/// Owns one [RegularWindowController] per window and rebuilds the
+/// Owns one [WindowController] per window and rebuilds the
 /// [ViewCollection] when one is added or destroyed.
 class WindowHost extends StatefulWidget {
   const WindowHost({super.key, required this.owner});
@@ -24,7 +24,7 @@ class WindowHost extends StatefulWidget {
 }
 
 class _WindowHostState extends State<WindowHost> {
-  final List<RegularWindowController> _windows = <RegularWindowController>[];
+  final List<WindowController> _windows = <WindowController>[];
   FiloLayerWindowController? _layer;
   PopupWindowController? _popup;
 
@@ -39,9 +39,9 @@ class _WindowHostState extends State<WindowHost> {
   }
 
   void _addWindow() {
-    late final RegularWindowController controller;
+    late final WindowController controller;
     final delegate = _WindowDelegate(() => _removeWindow(controller));
-    controller = RegularWindowController(
+    controller = WindowController(
       size: const Size(720, 520),
       title: 'Filo window ${_windows.length + 1}',
       delegate: delegate,
@@ -49,7 +49,7 @@ class _WindowHostState extends State<WindowHost> {
     setState(() => _windows.add(controller));
   }
 
-  void _removeWindow(RegularWindowController controller) {
+  void _removeWindow(WindowController controller) {
     if (!mounted) return;
     setState(() => _windows.remove(controller));
   }
@@ -107,8 +107,8 @@ class _WindowHostState extends State<WindowHost> {
   Widget build(BuildContext context) {
     return ViewCollection(
       views: <Widget>[
-        for (final RegularWindowController controller in _windows)
-          RegularWindow(
+        for (final WindowController controller in _windows)
+          Window(
             controller: controller,
             child: WindowApp(
               index: _windows.indexOf(controller) + 1,
@@ -143,7 +143,7 @@ class _WindowHostState extends State<WindowHost> {
   }
 }
 
-class _LayerDelegate with RegularWindowControllerDelegate {
+class _LayerDelegate with WindowControllerDelegate {
   _LayerDelegate(this.onDestroyed);
 
   final VoidCallback onDestroyed;
@@ -202,7 +202,7 @@ class LayerPanel extends StatelessWidget {
   }
 }
 
-class _WindowDelegate with RegularWindowControllerDelegate {
+class _WindowDelegate with WindowControllerDelegate {
   _WindowDelegate(this.onDestroyed);
 
   final VoidCallback onDestroyed;
