@@ -41,8 +41,9 @@ fn addModules(
 
     // Generate Zig bindings for the core Wayland protocol, xdg-shell, the
     // cursor shapes the mouse cursor platform channel sets, wlr-layer-shell
-    // for layer windows, xdg-activation for requesting window activation, and
-    // ext-background-effect for blurring behind translucent surfaces.
+    // for layer windows, wlr-screencopy for snapshots, xdg-activation for
+    // requesting window activation, and ext-background-effect for blurring
+    // behind translucent surfaces.
     const scanner = Scanner.create(b, .{
         .wayland_xml = Paths.get(b, prefix, "vendor/protocols/wayland.xml"),
         .wayland_protocols = Paths.get(b, prefix, "vendor/protocols"),
@@ -50,15 +51,18 @@ fn addModules(
     scanner.addCustomProtocol(Paths.get(b, prefix, "vendor/protocols/xdg-shell.xml"));
     scanner.addCustomProtocol(Paths.get(b, prefix, "vendor/protocols/cursor-shape-v1.xml"));
     scanner.addCustomProtocol(Paths.get(b, prefix, "vendor/protocols/wlr-layer-shell-unstable-v1.xml"));
+    scanner.addCustomProtocol(Paths.get(b, prefix, "vendor/protocols/wlr-screencopy-unstable-v1.xml"));
     scanner.addCustomProtocol(Paths.get(b, prefix, "vendor/protocols/xdg-activation-v1.xml"));
     scanner.addCustomProtocol(Paths.get(b, prefix, "vendor/protocols/ext-background-effect-v1.xml"));
     scanner.generate("wl_compositor", 6);
+    scanner.generate("wl_shm", 1);
     scanner.generate("xdg_wm_base", 6);
     scanner.generate("wl_seat", 8);
     scanner.generate("wl_data_device_manager", 3);
     scanner.generate("wl_output", 4);
     scanner.generate("wp_cursor_shape_manager_v1", 1);
     scanner.generate("zwlr_layer_shell_v1", 5);
+    scanner.generate("zwlr_screencopy_manager_v1", 3);
     scanner.generate("xdg_activation_v1", 1);
     scanner.generate("ext_background_effect_manager_v1", 1);
 

@@ -13,6 +13,7 @@ const ev = zio.ev;
 const app_mod = @import("app.zig");
 const c = @import("flutter");
 const connection = @import("wayland/connection.zig");
+const capture = @import("wayland/capture.zig");
 const window = @import("wayland/window.zig");
 const frame_clock = @import("wayland/frame_clock.zig");
 const engine = @import("engine.zig");
@@ -377,6 +378,36 @@ pub const Runtime = struct {
 
     pub fn view_by_id(self: *const Runtime, id: engine.ViewId) ?*app_mod.View {
         return self.app.views_by_id.get(id);
+    }
+
+    /// Whether this compositor connection can take screen snapshots.
+    pub fn captureAvailable(self: *const Runtime) bool {
+        return self.app.ctx.globals.captureAvailable();
+    }
+
+    /// Capture one frame of the named output, or the display output when
+    /// `output_name` is null. `callback` is invoked from the Wayland event loop
+    /// with a frame whose pixels are valid only for the duration of the call.
+    pub fn captureOutput(
+        self: *Runtime,
+        output_name: ?[]const u8,
+        ctx: ?*anyopaque,
+        callback: capture.Callback,
+    ) !void {
+        const globals = self.app.ctx.globals;
+        const shm = globals.shm orelse return error.ShmUnavailable;
+        const manager = globals.screencopy_manager orelse return error.ScreencopyUnavailable;
+        const output = if (output_name) |name|
+            globals.outputByName(name) orelse return error.OutputNotFound
+        else
+            globals.display_output orelse return error.NoOutput;
+        try capture.start(self.allocator, &globals.captures, .{
+            .shm = shm,
+            .manager = manager,
+            .output = output.proxy,
+            .ctx = ctx,
+            .callback = callback,
+        });
     }
 };
 

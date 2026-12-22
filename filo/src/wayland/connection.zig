@@ -9,6 +9,7 @@ const zwlr = wayland.client.zwlr;
 
 const engine = @import("../engine.zig");
 const input = @import("../input.zig");
+const capture = @import("capture.zig");
 const clipboard = @import("clipboard.zig");
 const mouse_cursor = @import("../flutter/types/mouse_cursor.zig");
 const window = @import("window.zig");
@@ -63,6 +64,12 @@ pub const Globals = struct {
 
     /// The compositor's wlr-layer-shell implementation, if it advertises one.
     layer_shell: ?*zwlr.LayerShellV1 = null,
+    /// wl_shm, used for one-shot screencopy buffers.
+    shm: ?*wl.Shm = null,
+    /// The compositor's wlr-screencopy implementation, if it advertises one.
+    screencopy_manager: ?*zwlr.ScreencopyManagerV1 = null,
+    /// In-flight one-shot screen captures.
+    captures: std.DoublyLinkedList = .{},
     /// The compositor's xdg-activation support, if it advertises the global.
     /// Without it, activation requests fall back to the compositor's policy.
     activation: ?*xdg.ActivationV1 = null,
@@ -188,6 +195,23 @@ pub const Globals = struct {
             if (output.registry_name == id) return output;
         }
         return null;
+    }
+
+    /// Resolve a connector name such as `DP-1` to the bound output.
+    pub fn outputByName(self: *const Globals, name: []const u8) ?*Output {
+        var it = self.outputs.first;
+        while (it) |node| : (it = node.next) {
+            const output = Output.fromNode(node);
+            if (output.name) |output_name| {
+                if (std.mem.eql(u8, output_name, name)) return output;
+            }
+        }
+        return null;
+    }
+
+    /// Whether a one-shot screencopy can be requested.
+    pub fn captureAvailable(self: *const Globals) bool {
+        return self.shm != null and self.screencopy_manager != null;
     }
 
     fn outputForProxy(self: *const Globals, proxy: *wl.Output) ?*Output {
@@ -419,6 +443,11 @@ pub const Globals = struct {
                     self.wm_base = registry.bind(global.name, xdg.WmBase, version) catch return;
                 } else if (std.mem.orderZ(u8, global.interface, wl.DataDeviceManager.interface.name) == .eq) {
                     self.data_device_manager = registry.bind(global.name, wl.DataDeviceManager, @min(global.version, 3)) catch return;
+                } else if (std.mem.orderZ(u8, global.interface, wl.Shm.interface.name) == .eq) {
+                    if (self.shm == null) {
+                        const version = @min(global.version, wl.Shm.generated_version);
+                        self.shm = registry.bind(global.name, wl.Shm, version) catch null;
+                    }
                 } else if (std.mem.orderZ(u8, global.interface, wl.Seat.interface.name) == .eq) {
                     self.seat_name = global.name;
                 } else if (std.mem.orderZ(u8, global.interface, wl.Output.interface.name) == .eq) {
@@ -432,6 +461,15 @@ pub const Globals = struct {
                     if (self.layer_shell == null) {
                         const version = @min(global.version, zwlr.LayerShellV1.generated_version);
                         self.layer_shell = registry.bind(global.name, zwlr.LayerShellV1, version) catch null;
+                    }
+                } else if (std.mem.orderZ(u8, global.interface, zwlr.ScreencopyManagerV1.interface.name) == .eq) {
+                    if (self.screencopy_manager == null) {
+                        const version = @min(global.version, zwlr.ScreencopyManagerV1.generated_version);
+                        self.screencopy_manager = registry.bind(
+                            global.name,
+                            zwlr.ScreencopyManagerV1,
+                            version,
+                        ) catch null;
                     }
                 } else if (std.mem.orderZ(u8, global.interface, xdg.ActivationV1.interface.name) == .eq) {
                     if (self.activation == null) {
@@ -519,6 +557,7 @@ pub const Globals = struct {
     }
 
     fn destroyResources(self: *Globals) void {
+        capture.cancelAll(self.allocator, &self.captures);
         var it = self.outputs.first;
         while (it) |node| {
             const next = node.next;
@@ -530,6 +569,8 @@ pub const Globals = struct {
             // `destroy` needs version 3; below that drop the proxy directly.
             if (ls.getVersion() >= 3) ls.destroy() else @as(*wl.Proxy, @ptrCast(ls)).destroy();
         }
+        if (self.screencopy_manager) |manager| manager.destroy();
+        if (self.shm) |shm| shm.destroy();
         if (self.activation) |activation| activation.destroy();
         if (self.background_effect_manager) |manager| manager.destroy();
         // `wl_data_device_manager` has no destructor below version 4, which is

@@ -18,6 +18,7 @@ const runtime = @import("runtime.zig");
 pub const engine = @import("engine.zig");
 pub const wl = @import("wayland").client.wl;
 pub const xdg = @import("wayland").client.xdg;
+pub const capture = @import("wayland/capture.zig");
 
 /// Runtime configuration: engine library, ICU data, Flutter assets and the
 /// embedder's optional renderer/debug switches.
